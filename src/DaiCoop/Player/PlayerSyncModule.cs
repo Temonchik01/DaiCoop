@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using DaiCoop.Assets;
 using DaiCoop.Core;
 using DaiCoop.Networking;
 using DaiCoop.Visuals;
@@ -16,7 +17,7 @@ internal sealed class PlayerSyncModule : ICoopModule
 
     private readonly CoopSession _session;
     private readonly LocalPlayerTracker _local;
-    private readonly EmiliaModelLoader _modelLoader;
+    private readonly AssetManager _assets;
 
     public RemotePlayerVisual RemoteVisual { get; private set; }
     public int PartnerHealth { get; private set; } = -1;
@@ -35,11 +36,11 @@ internal sealed class PlayerSyncModule : ICoopModule
     private bool _deathSent;
     private bool _remoteDeathRequested;
 
-    public PlayerSyncModule(CoopSession session, LocalPlayerTracker local, EmiliaModelLoader modelLoader)
+    public PlayerSyncModule(CoopSession session, LocalPlayerTracker local, AssetManager assets)
     {
         _session = session;
         _local = local;
-        _modelLoader = modelLoader;
+        _assets = assets;
     }
 
     public (bool Valid, Vector3 Position, Vector3 Velocity, float Time, bool Dead) GetRemotePlayerSnapshot() =>
@@ -52,14 +53,14 @@ internal sealed class PlayerSyncModule : ICoopModule
         router.Register(CoopMessage.PlayerDeath, HandleDeath);
     }
 
-    public void SpawnRemoteVisual()
+    public void SpawnRemoteVisual(string characterId = AssetManager.DefaultCharacterId)
     {
         DestroyRemoteVisual();
         if (_local.LocalPlayer == null) return;
-        var clone = _modelLoader.InstantiateSanitizedClone(_local.GetGroundedPosition(), _local.LocalPlayer.transform.eulerAngles.y);
+        var clone = _assets.InstantiateCharacter(characterId, _local.GetGroundedPosition(), _local.LocalPlayer.transform.eulerAngles.y);
         if (clone == null) return;
         RemoteVisual = new RemotePlayerVisual(clone, _local.ResolveFlashlight());
-        Plugin.Log.LogInfo($"[COOP] Текстуровану Емілію заспавнено у сцені {SceneManager.GetActiveScene().name}!");
+        Plugin.Log.LogInfo($"[COOP] Заспавнено візуал '{characterId}' у сцені {SceneManager.GetActiveScene().name}.");
     }
 
     public void DestroyRemoteVisual()
