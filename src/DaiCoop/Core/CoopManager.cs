@@ -38,7 +38,6 @@ public sealed class CoopManager : MonoBehaviour
     private PacketRouter _router;
     private SteamLobbyService _lobby;
     private NetworkMetrics _metrics;
-    private Win32Input _input;
     private PartnerNativeHud _partnerNativeHud;
     private CoopHud _hud;
 
@@ -59,7 +58,6 @@ public sealed class CoopManager : MonoBehaviour
         Assets.PreloadKnownCharacters();
         Session = new CoopSession();
         _router = new PacketRouter();
-        _input = new Win32Input();
         LocalPlayer = new LocalPlayerTracker();
 
         _metrics = new NetworkMetrics(Session);
@@ -200,39 +198,42 @@ public sealed class CoopManager : MonoBehaviour
 
     private void HandleHotkeys()
     {
-        if (_input.IsKeyJustPressed(Win32Input.VK_F10))
+        var kb = UnityEngine.InputSystem.Keyboard.current;
+        if (kb == null) return;
+
+        if (kb[UnityEngine.InputSystem.Key.F10].wasPressedThisFrame)
         {
             _hud.ToggleMenu();
             CoopLog.Info("PLAYER", $"Hotkey F10: Menu {(_hud.MenuOpen ? "OPEN" : "CLOSE")}");
         }
-        if (_input.IsKeyJustPressed(Win32Input.VK_F9))
+        if (kb[UnityEngine.InputSystem.Key.F9].wasPressedThisFrame)
         {
             CoopLog.Info("PLAYER", "Hotkey F9: Manual diagnostic dump");
             CoopLog.DumpBreadcrumbs("Manual F9", 50);
         }
-        if (_input.IsKeyJustPressed(Win32Input.VK_F1))
+        if (kb[UnityEngine.InputSystem.Key.F1].wasPressedThisFrame)
         {
             CoopLog.Info("PLAYER", "Hotkey F1: CreateLobby");
             _lobby.CreateLobby();
         }
-        if (_input.IsKeyJustPressed(Win32Input.VK_F2))
+        if (kb[UnityEngine.InputSystem.Key.F2].wasPressedThisFrame)
         {
             CoopLog.Info("PLAYER", "Hotkey F2: FindLobby");
             _lobby.FindLobby();
         }
-        if (_input.IsKeyJustPressed(Win32Input.VK_F3))
+        if (kb[UnityEngine.InputSystem.Key.F3].wasPressedThisFrame)
         {
             CoopLog.Info("PLAYER", "Hotkey F3: LeaveLobby");
             ContinueSolo("Вийшли з лобі");
         }
-        if (_input.IsKeyJustPressed(Win32Input.VK_F4))
+        if (kb[UnityEngine.InputSystem.Key.F4].wasPressedThisFrame)
         {
             CoopLog.Info("PLAYER", "Hotkey F4: TestSpawnDummy");
             PlayerSync.TestSpawnDummy();
         }
-        if (_input.IsKeyJustPressed(Win32Input.VK_F5))
+        if (kb[UnityEngine.InputSystem.Key.F5].wasPressedThisFrame)
         {
-            string clip = Win32Input.SafeGetClipboardText().Trim();
+            string clip = Win32Clipboard.SafeGetText().Trim();
             CoopLog.Info("PLAYER", $"Hotkey F5: JoinLobbyFromClipboard ('{clip}')");
             if (ulong.TryParse(clip, out ulong lobbyRawId) && lobbyRawId > 0)
                 _lobby.JoinLobbyById(lobbyRawId);

@@ -21,7 +21,6 @@ internal sealed class CoopHud
     private readonly PartnerNativeHud _partnerNativeHud;
     private readonly Action<string> _onLeaveLobby;
     private readonly Action _onTestDummy;
-    private readonly Win32Input _textInput = new();
 
     private GameObject _root;
     private bool _fontApplied;
@@ -198,7 +197,7 @@ internal sealed class CoopHud
         {
             if (_idInputFocused && !_session.HasLobby)
             {
-                if (_textInput.PollNumericTextInput(ref _lobbyIdValue, 24, out bool submit))
+                if (PollNumericTextInput(ref _lobbyIdValue, 24, out bool submit))
                     RefreshIdInputVisual();
                 if (submit)
                     TryJoinByInputId();
@@ -206,6 +205,60 @@ internal sealed class CoopHud
 
             UpdateMenu(partnerHealth, partnerDead);
         }
+    }
+
+    private bool PollNumericTextInput(ref string text, int maxLen, out bool submitPressed)
+    {
+        submitPressed = false;
+        bool changed = false;
+        text ??= "";
+
+        var kb = UnityEngine.InputSystem.Keyboard.current;
+        if (kb == null) return false;
+
+        if (kb[UnityEngine.InputSystem.Key.LeftCtrl].isPressed || kb[UnityEngine.InputSystem.Key.RightCtrl].isPressed)
+        {
+            if (kb[UnityEngine.InputSystem.Key.V].wasPressedThisFrame)
+            {
+                string clip = Win32Clipboard.SafeGetText().Trim();
+                if (!string.IsNullOrEmpty(clip))
+                {
+                    var digits = new System.Text.StringBuilder(maxLen);
+                    for (int i = 0; i < clip.Length && digits.Length < maxLen; i++)
+                    {
+                        if (clip[i] >= '0' && clip[i] <= '9')
+                            digits.Append(clip[i]);
+                    }
+                    if (digits.Length > 0)
+                    {
+                        text = digits.ToString();
+                        changed = true;
+                    }
+                }
+                return changed;
+            }
+        }
+
+        if (kb[UnityEngine.InputSystem.Key.Backspace].wasPressedThisFrame && text.Length > 0)
+        {
+            text = text.Substring(0, text.Length - 1);
+            changed = true;
+        }
+
+        if (kb[UnityEngine.InputSystem.Key.Enter].wasPressedThisFrame || kb[UnityEngine.InputSystem.Key.NumpadEnter].wasPressedThisFrame)
+            submitPressed = true;
+
+        for (int d = 0; d <= 9; d++)
+        {
+            if ((kb[(UnityEngine.InputSystem.Key)(UnityEngine.InputSystem.Key.Digit0 + d)].wasPressedThisFrame || kb[(UnityEngine.InputSystem.Key)(UnityEngine.InputSystem.Key.Numpad0 + d)].wasPressedThisFrame)
+                && text.Length < maxLen)
+            {
+                text += (char)('0' + d);
+                changed = true;
+            }
+        }
+
+        return changed;
     }
 
     private void TryJoinByInputId()
@@ -615,7 +668,7 @@ internal sealed class CoopHud
             CoopUiFactory.Secondary, CoopUiFactory.SecondaryHover, CoopUiFactory.SecondaryPress,
             13f, FontStyles.Normal, () =>
             {
-                string clip = Win32Input.SafeGetClipboardText().Trim();
+                string clip = Win32Clipboard.SafeGetText().Trim();
                 if (!string.IsNullOrEmpty(clip))
                 {
                     _lobbyIdValue = clip;
@@ -768,7 +821,7 @@ internal sealed class CoopHud
             {
                 if (_session.HasLobby)
                 {
-                    Win32Input.SafeSetClipboardText(_session.CurrentLobby.m_SteamID.ToString());
+                    Win32Clipboard.SafeSetText(_session.CurrentLobby.m_SteamID.ToString());
                     ShowToast("ID лобі скопійовано в буфер!");
                 }
             }, out _);
