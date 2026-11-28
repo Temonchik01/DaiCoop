@@ -425,7 +425,10 @@ internal sealed class AssetManager
         if (source == null) return hasCached ? existing.Root : null;
 
         if (hasCached && isSceneFallback)
+        {
+            RestoreGameMaterialsIfNeeded(existing.Root, descriptor);
             return existing.Root;
+        }
 
         if (hasCached && existing.Root != null)
             UnityEngine.Object.Destroy(existing.Root);
@@ -559,11 +562,11 @@ internal sealed class AssetManager
         {
             var mat = mats[i];
             if (mat == null) return true;
-            if (!mat.name.Equals(expectedMatName, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(mat.name, expectedMatName, StringComparison.OrdinalIgnoreCase))
                 return true;
             for (int j = 0; j < rejectedSubstrings.Length; j++)
             {
-                if (mat.name.IndexOf(rejectedSubstrings[j], StringComparison.OrdinalIgnoreCase) >= 0)
+                if (!string.IsNullOrEmpty(mat.name) && mat.name.IndexOf(rejectedSubstrings[j], StringComparison.OrdinalIgnoreCase) >= 0)
                     return true;
             }
         }
@@ -679,7 +682,7 @@ internal sealed class AssetManager
             for (int i = 0; i < mats.Length; i++)
             {
                 var mat = mats[i];
-                if (mat == null) continue;
+                if (mat == null || string.IsNullOrEmpty(mat.name)) continue;
                 for (int j = 0; j < rejectedSubstrings.Length; j++)
                 {
                     if (mat.name.IndexOf(rejectedSubstrings[j], StringComparison.OrdinalIgnoreCase) >= 0)

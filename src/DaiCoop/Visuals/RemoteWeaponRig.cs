@@ -35,6 +35,7 @@ internal sealed class RemoteWeaponRig
     private GameObject _currentWeaponGo;
     private HonamiAnimator _currentWeaponAnimator;
     private string _currentWeaponName = string.Empty;
+    private float _nextWeaponRetryAt;
     private bool _rigInitialized;
     private Transform _srcHandR;
     private Transform _dstHandR;
@@ -137,14 +138,25 @@ internal sealed class RemoteWeaponRig
     public void SetWeapon(string weaponName)
     {
         string normalized = AssetManager.NormalizeAssetName(weaponName);
-        if (string.Equals(_currentWeaponName, normalized, StringComparison.OrdinalIgnoreCase)
-            && (string.IsNullOrEmpty(normalized) || _currentWeaponGo != null))
-            return;
+        bool sameWeapon = string.Equals(_currentWeaponName, normalized, StringComparison.OrdinalIgnoreCase);
+        if (sameWeapon)
+        {
+            if (string.IsNullOrEmpty(normalized) || _currentWeaponGo != null) return;
+            if (Time.realtimeSinceStartup < _nextWeaponRetryAt) return;
+        }
+        else
+        {
+            _nextWeaponRetryAt = 0f;
+        }
 
         _currentWeaponName = normalized;
         ClearCurrentWeapon();
 
-        if (!EnsureRig()) return;
+        if (!EnsureRig())
+        {
+            _nextWeaponRetryAt = Time.realtimeSinceStartup + 2f;
+            return;
+        }
 
         if (string.IsNullOrEmpty(normalized))
         {
@@ -159,7 +171,11 @@ internal sealed class RemoteWeaponRig
             out var handController,
             out _currentWeaponAnimator);
 
-        if (_currentWeaponGo == null) return;
+        if (_currentWeaponGo == null)
+        {
+            _nextWeaponRetryAt = Time.realtimeSinceStartup + 2f;
+            return;
+        }
 
         var targetController = handController != null ? handController : _assets.DefaultHandController;
         if (targetController != null && _handsAnimator != null && _handsAnimator.controller != targetController)
@@ -200,7 +216,8 @@ internal sealed class RemoteWeaponRig
 
     public void UpdateRig(float pitch, float moveSpeed, bool isAiming)
     {
-        if (!string.IsNullOrEmpty(_currentWeaponName) && _currentWeaponGo == null)
+        if (!string.IsNullOrEmpty(_currentWeaponName) && _currentWeaponGo == null
+            && Time.realtimeSinceStartup >= _nextWeaponRetryAt)
             SetWeapon(_currentWeaponName);
 
         if (!IsActive) return;

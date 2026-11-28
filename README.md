@@ -2,7 +2,7 @@
 
 Co-op multiplayer mod for **Daisen** built on **BepInEx 6 (Unity IL2CPP, .NET 8)** using **Steamworks P2P** networking (`steam_api64.dll`).
 
-Current mod version: `0.17.0` (protocol version `24`).
+Current mod version: `0.18.0` (protocol version `24`).
 
 ## Architecture & Repository Structure
 
@@ -17,11 +17,12 @@ DaiCoop/
 ├── src/DaiCoop/
 │   ├── DaiCoop.csproj
 │   ├── Plugin.cs                      # BepInEx entry point & Harmony.PatchAll()
+│   ├── Assets/                        # AssetManager, CharacterDescriptor (templates, materials, weapons, FPS rig)
 │   ├── Core/                          # CoopManager coordinator, CoopSession, ICoopModule, SceneSync
 │   ├── Networking/                    # CoopMessage, CoopTransport, PacketRouter, SteamLobbyService, NetworkMetrics
 │   ├── Sync/                          # Universal NetworkEntityRegistry, SyncAspectBuilder, Aspects/*
 │   ├── Player/                        # LocalPlayerTracker, PlayerSyncModule, WeaponSyncModule
-│   ├── Visuals/                       # EmiliaModelLoader, RemotePlayerVisual, TracerFade
+│   ├── Visuals/                       # RemotePlayerVisual, RemoteWeaponRig, TracerFade
 │   ├── Enemies/                       # IEnemyProfile, EnemyProfileRegistry, SceneEnemyScanner
 │   ├── Bloodstorm/                    # BloodstormWaveModule, BloodstormEventModule
 │   ├── Hub/                           # HubSyncModule, CarletComputerSync
@@ -31,6 +32,7 @@ DaiCoop/
 │   └── Patches/                       # Domain-grouped Harmony patches
 ├── scripts/
 │   ├── build.sh
+│   ├── build.bat
 │   └── pack-ci-deps.sh
 └── docs/technical/                    # Technical reference docs for Daisen subsystems
 ```
@@ -68,6 +70,6 @@ Pushing a version tag (`v*`) triggers [`.github/workflows/release.yml`](.github/
 Run `./scripts/pack-ci-deps.sh` once locally to create `daisen-bepinex-deps.zip` and attach it to a `ci-deps` pre-release (or set `BEPINEX_DEPS_URL` secret). Then tag & push:
 
 ```bash
-git tag v0.17.0
-git push origin v0.17.0
+git tag v0.18.0
+git push origin v0.18.0
 ```

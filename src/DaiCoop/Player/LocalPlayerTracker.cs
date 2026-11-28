@@ -1,6 +1,7 @@
 using System;
 using DaiCoop.Visuals;
 using Daisen.Player;
+using Daisen.Weapon;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -14,6 +15,7 @@ internal sealed class LocalPlayerTracker
     public int RegisteredFrame { get; private set; }
 
     private PlayerFlashlight _localFlashlight;
+    private WeaponInventory _localInventory;
     private Transform _localNeck;
     private float _footOffsetY;
     private float _flashlightSearchAt;
@@ -25,6 +27,7 @@ internal sealed class LocalPlayerTracker
         RegisteredFrame = Time.frameCount;
         LocalHealth = player.GetComponentInChildren<PlayerHealth>();
         _localFlashlight = player.GetComponentInChildren<PlayerFlashlight>(true);
+        _localInventory = player.GetComponentInChildren<WeaponInventory>(true);
         _flashlightSearchAt = 0f;
         _localNeck = player.transform.Find("Neck");
 
@@ -52,6 +55,14 @@ internal sealed class LocalPlayerTracker
         Camera view = Camera.main;
         yaw = view != null ? view.transform.eulerAngles.y : (LocalPlayer != null ? LocalPlayer.transform.eulerAngles.y : 0f);
         pitch = view != null ? view.transform.eulerAngles.x : (_localNeck != null ? _localNeck.localEulerAngles.x : 0f);
+    }
+
+    public WeaponInventory ResolveWeaponInventory()
+    {
+        if (_localInventory != null) return _localInventory;
+        if (LocalPlayer == null) return null;
+        _localInventory = LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
+        return _localInventory;
     }
 
     public PlayerFlashlight ResolveFlashlight(RemotePlayerVisual remoteVisual = null)
