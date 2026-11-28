@@ -30,6 +30,7 @@ internal sealed class Win32Input
     public const int VK_F3 = 0x72;
     public const int VK_F4 = 0x73;
     public const int VK_F5 = 0x74;
+    public const int VK_F9 = 0x78;
     public const int VK_F10 = 0x79;
 
     private readonly bool[] _prevKeyState = new bool[256];

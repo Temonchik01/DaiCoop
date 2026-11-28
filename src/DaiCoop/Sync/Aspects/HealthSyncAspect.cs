@@ -37,7 +37,7 @@ internal sealed class HealthSyncAspect : ISyncAspect
         if (!entity.Dead && !DamageUnblocked && Health != null)
         {
             try { Health.UnblockDamage(); DamageUnblocked = true; }
-            catch { }
+            catch (Exception ex) { Core.CoopLog.ThrottledWarn("SYNC", "unblock_dmg", 5f, $"Health.UnblockDamage failed on #{entity.NetId}: {ex.Message}"); }
         }
     }
 

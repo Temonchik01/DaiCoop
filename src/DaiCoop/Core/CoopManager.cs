@@ -47,6 +47,7 @@ public sealed class CoopManager : MonoBehaviour
     private float _cachedFreeSceneAt;
     private string _lastUpdateError;
     private float _lastUpdateErrorTime;
+    private float _heartbeatTimer;
 
     public CoopManager(IntPtr ptr) : base(ptr) { }
 
@@ -95,6 +96,11 @@ public sealed class CoopManager : MonoBehaviour
 
         foreach (var m in _modules) m.RegisterPackets(_router);
         _lobby = new SteamLobbyService(Session, OnPartnerJoined, ContinueSolo);
+
+        CoopLog.BindContext(
+            () => !Session.HasPartner ? "SOLO" : (Session.IsHost ? "HOST" : "GUEST"),
+            () => Session.CurrentSceneName,
+            () => BuildStateSnapshot(verbose: true));
     }
 
     public void RegisterLocalPlayer(PlayerController player)
@@ -132,6 +138,7 @@ public sealed class CoopManager : MonoBehaviour
                 string prev = _lastScene;
                 _lastScene = scene;
                 Session.CurrentSceneName = scene;
+                CoopLog.Info("SCENE", $"Scene changed: '{(string.IsNullOrEmpty(prev) ? "<init>" : prev)}' -> '{scene}' (sessionScene='{Session.SessionScene ?? "none"}')");
                 Assets.PreloadKnownCharacters();
                 foreach (var m in _modules) m.OnSceneChanged(prev, scene);
                 _lobby.UpdateHostScene(scene);
@@ -142,6 +149,7 @@ public sealed class CoopManager : MonoBehaviour
             }
 
             HandleHotkeys();
+            PlayerSync.TrackLocalActions();
             PlayerSync.UpdateDummyMirror();
             if (PlayerSync.IsDummyActive) WeaponSync.PollLocalOverheat();
 
@@ -153,6 +161,13 @@ public sealed class CoopManager : MonoBehaviour
                     PollPeerPackets();
                     _lobby.CheckTimeout();
                     foreach (var m in _modules) m.OnTick(Time.deltaTime);
+
+                    _heartbeatTimer += Time.unscaledDeltaTime;
+                    if (_heartbeatTimer >= 15f)
+                    {
+                        _heartbeatTimer = 0f;
+                        CoopLog.Info("SYNC", BuildStateSnapshot(verbose: false));
+                    }
                 }
                 if (Session.MatchAborted && scene == "BloodstormHUB")
                     Session.MatchAborted = false;
@@ -165,7 +180,7 @@ public sealed class CoopManager : MonoBehaviour
             {
                 _lastUpdateError = key;
                 _lastUpdateErrorTime = Time.realtimeSinceStartup;
-                Plugin.Log.LogError($"[COOP Update Error] {ex}");
+                CoopLog.Error("CRASH", $"Update error: {ex}");
             }
         }
     }
@@ -177,7 +192,7 @@ public sealed class CoopManager : MonoBehaviour
             float dt = Time.deltaTime;
             foreach (var m in _modules) m.OnLateTick(dt);
         }
-        catch (Exception ex) { Plugin.Log.LogError($"[COOP LateUpdate Error] {ex.Message}"); }
+        catch (Exception ex) { CoopLog.Exception("CRASH", "LateUpdate", ex); }
     }
 
     private void OnGUI()
@@ -187,19 +202,66 @@ public sealed class CoopManager : MonoBehaviour
 
     private void HandleHotkeys()
     {
-        if (_input.IsKeyJustPressed(Win32Input.VK_F10)) _hud.ShowHud = !_hud.ShowHud;
-        if (_input.IsKeyJustPressed(Win32Input.VK_F1)) _lobby.CreateLobby();
-        if (_input.IsKeyJustPressed(Win32Input.VK_F2)) _lobby.FindLobby();
-        if (_input.IsKeyJustPressed(Win32Input.VK_F3)) ContinueSolo("Вийшли з лобі");
-        if (_input.IsKeyJustPressed(Win32Input.VK_F4)) PlayerSync.TestSpawnDummy();
+        if (_input.IsKeyJustPressed(Win32Input.VK_F10))
+        {
+            _hud.ShowHud = !_hud.ShowHud;
+            CoopLog.Info("PLAYER", $"Hotkey F10: HUD {(_hud.ShowHud ? "ON" : "OFF")}");
+        }
+        if (_input.IsKeyJustPressed(Win32Input.VK_F9))
+        {
+            CoopLog.Info("PLAYER", "Hotkey F9: Manual diagnostic dump");
+            CoopLog.DumpBreadcrumbs("Manual F9", 50);
+        }
+        if (_input.IsKeyJustPressed(Win32Input.VK_F1))
+        {
+            CoopLog.Info("PLAYER", "Hotkey F1: CreateLobby");
+            _lobby.CreateLobby();
+        }
+        if (_input.IsKeyJustPressed(Win32Input.VK_F2))
+        {
+            CoopLog.Info("PLAYER", "Hotkey F2: FindLobby");
+            _lobby.FindLobby();
+        }
+        if (_input.IsKeyJustPressed(Win32Input.VK_F3))
+        {
+            CoopLog.Info("PLAYER", "Hotkey F3: LeaveLobby");
+            ContinueSolo("Вийшли з лобі");
+        }
+        if (_input.IsKeyJustPressed(Win32Input.VK_F4))
+        {
+            CoopLog.Info("PLAYER", "Hotkey F4: TestSpawnDummy");
+            PlayerSync.TestSpawnDummy();
+        }
         if (_input.IsKeyJustPressed(Win32Input.VK_F5))
         {
             string clip = Win32Input.SafeGetClipboardText().Trim();
+            CoopLog.Info("PLAYER", $"Hotkey F5: JoinLobbyFromClipboard ('{clip}')");
             if (ulong.TryParse(clip, out ulong lobbyRawId) && lobbyRawId > 0)
                 _lobby.JoinLobbyById(lobbyRawId);
             else
                 Session.StatusText = "У буфері немає ID лобі!";
         }
+    }
+
+    private string BuildStateSnapshot(bool verbose)
+    {
+        int wave = Session.BloodstormManager != null ? Session.BloodstormManager.CurrentWave : 0;
+        int aliveEnemies = Session.BloodstormManager != null ? Session.BloodstormManager.CurrentAliveEnemiesCount : -1;
+        int pendingSpawns = Session.BloodstormManager != null ? Session.BloodstormManager._pendingSpawns : 0;
+        string header = $"Scene={Session.CurrentSceneName} sessionScene={Session.SessionScene ?? "none"} localReady={Session.LocalSceneLoaded} remoteReady={Session.RemoteSceneLoaded} peerReady={Session.PeerReady} timeScale={Time.timeScale:0.00} RTT={_metrics.RttMilliseconds:0}ms";
+        string net = $"Net: sent={CoopTransport.PacketsSent} recv={CoopTransport.PacketsReceived} drop={CoopTransport.DroppedPackets} fail={CoopTransport.SendFailures}";
+        string waveInfo = Session.BloodstormManager != null ? $" | Wave={wave} alive={aliveEnemies} pending={pendingSpawns} spawning={Session.BloodstormManager._isSpawning}" : "";
+
+        if (!verbose)
+            return $"{header}{waveInfo} | {net} | {Entities.FormatDiagnostics(false)}";
+
+        var sb = new System.Text.StringBuilder(1024);
+        sb.AppendLine(header + waveInfo);
+        sb.AppendLine($"Lobby={Session.CurrentLobby.m_SteamID} Host={Session.HostSteamId.m_SteamID} Partner={Session.PartnerName} ({Session.PartnerSteamId.m_SteamID})");
+        sb.AppendLine(net);
+        sb.AppendLine(PlayerSync.FormatDiagnostics());
+        sb.AppendLine(Entities.FormatDiagnostics(true));
+        return sb.ToString().TrimEnd();
     }
 
     private void OnPartnerJoined()
@@ -241,6 +303,8 @@ public sealed class CoopManager : MonoBehaviour
     private void ResetSession()
     {
         Session.Reset();
+        CoopTransport.ResetStats();
+        _heartbeatTimer = 0f;
         _cachedFreeSceneName = null;
         _cachedFreeSceneResult = false;
         _cachedFreeSceneAt = 0f;
@@ -251,7 +315,8 @@ public sealed class CoopManager : MonoBehaviour
     {
         try
         {
-            for (int i = 0; i < 64 && CoopTransport.TryRead(Session.PartnerSteamId, Session.CurrentLobby, out var type, out uint seq, out var reader); i++)
+            int processed = 0;
+            for (; processed < 64 && CoopTransport.TryRead(Session.PartnerSteamId, Session.CurrentLobby, out var type, out uint seq, out var reader); processed++)
             {
                 using (reader)
                 {
@@ -265,17 +330,18 @@ public sealed class CoopManager : MonoBehaviour
                                 PlayerSync.SpawnRemoteVisual();
                             Session.SendPeer(CoopMessage.Hello, true);
                             Session.StatusText = $"P2P з {Session.PartnerName} готовий";
-                            Plugin.Log.LogInfo($"[COOP P2P] Connected to {Session.PartnerSteamId.m_SteamID}, protocol {CoopTransport.Version}");
-                            if (Session.IsHost) SceneSync.SendHostCurrentScene();
+                            CoopLog.Info("SESSION", $"P2P connected to {Session.PartnerName} ({Session.PartnerSteamId.m_SteamID}), protocol v{CoopTransport.Version}");
                         }
                         continue;
                     }
                     if (!Session.PeerReady) continue;
                     try { _router.Dispatch(type, seq, reader); }
-                    catch (Exception ex) { Plugin.Log.LogWarning($"[COOP P2P] Invalid {type}: {ex.Message}"); }
+                    catch (Exception ex) { CoopLog.Exception("NET", $"Dispatch {type} seq={seq}", ex); }
                 }
             }
+            if (processed >= 64)
+                CoopLog.ThrottledWarn("NET", "poll_cap_64", 2f, "PollPeerPackets hit 64 packets/frame cap (queue backlog)");
         }
-        catch (Exception ex) { Plugin.Log.LogError($"[COOP P2P] Receive: {ex.Message}"); }
+        catch (Exception ex) { CoopLog.Exception("NET", "PollPeerPackets", ex); }
     }
 }

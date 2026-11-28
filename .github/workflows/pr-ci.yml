@@ -1,0 +1,56 @@
+name: PR CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts and GitHub YAML
+        run: |
+          for s in scripts/*.sh; do
+            bash -n "$s"
+          done
+          python3 -c "import yaml, glob; [yaml.safe_load(open(f)) for f in sorted(glob.glob('.github/**/*.yml', recursive=True))]; print('YAML OK')"
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Download BepInEx & Interop dependencies
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/daisen_deps
+          if [ -d "libs/BepInEx/core" ] && [ -d "libs/BepInEx/interop" ]; then
+            cp -r libs/BepInEx /tmp/daisen_deps/
+          elif gh release download ci-deps -R "${{ github.repository }}" -p "daisen-bepinex-deps.zip" -D /tmp; then
+            unzip -q /tmp/daisen-bepinex-deps.zip -d /tmp/daisen_deps
+          else
+            echo "::error::Could not download daisen-bepinex-deps.zip from the ci-deps release."
+            exit 1
+          fi
+
+      - name: Build DaiCoop (Release)
+        run: |
+          dotnet build src/DaiCoop/DaiCoop.csproj -c Release -p:GameDir=/tmp/daisen_deps/
+
+      - name: Upload PR build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DaiCoop-pr-build
+          path: src/DaiCoop/bin/Release/net8.0/DaiCoop.dll
+          retention-days: 7

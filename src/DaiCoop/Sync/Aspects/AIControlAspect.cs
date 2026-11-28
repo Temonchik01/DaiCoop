@@ -38,7 +38,7 @@ internal sealed class AIControlAspect : ISyncAspect
         if (!entity.Dead && entity.Root != null)
         {
             try { SetPaused(entity.Root, false); }
-            catch { }
+            catch (Exception ex) { Core.CoopLog.ThrottledWarn("SYNC", "ai_unpause", 5f, $"AI unpause failed on #{entity.NetId}: {ex.Message}"); }
         }
     }
 

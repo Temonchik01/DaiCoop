@@ -75,6 +75,7 @@ internal sealed class BloodstormEventModule : ICoopModule
         {
             string name = manager._scheduledEvent?.EventData?.name ?? "";
             _hostEventName = name;
+            CoopLog.Info("EVENT", $"Host activating event '{name}'");
             if (!string.IsNullOrEmpty(name) && !_session.SendPeer(CoopMessage.EventStart, true, w => w.Write(name)))
                 _pendingHostEventStart = name;
             return true;
@@ -88,6 +89,7 @@ internal sealed class BloodstormEventModule : ICoopModule
         _eventManager = manager;
         if (_session.IsHost)
         {
+            CoopLog.Info("EVENT", $"Host stopping event '{_hostEventName}'");
             _hostEventName = "";
             if (!_session.SendPeer(CoopMessage.EventStop, true)) _pendingHostEventStop = true;
             return true;

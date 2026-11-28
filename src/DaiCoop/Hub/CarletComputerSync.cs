@@ -118,11 +118,17 @@ internal sealed class CarletComputerSync
             string key = path + "|logout";
             if (_powerRequestAt.TryGetValue(key, out float last) && now - last < 5f) return;
             _powerRequestAt[key] = now;
-            try { computer.LogOut(); } catch { }
+            try
+            {
+                computer.LogOut();
+                CoopLog.Info("HUB", $"Guest computer logged out: {path}");
+            }
+            catch (Exception ex) { CoopLog.ThrottledWarn("HUB", "logout_sync", 5f, $"Logout sync failed: {ex.Message}"); }
         }
         else if (state == CarletSystemState.Running && computer.CurrentState == CarletSystemState.Running && !computer.IsUpdating)
         {
-            try { computer.SetUpdateCarlet(true); } catch { }
+            try { computer.SetUpdateCarlet(true); }
+            catch (Exception ex) { CoopLog.ThrottledWarn("HUB", "update_carlet", 5f, $"SetUpdateCarlet failed: {ex.Message}"); }
         }
     }
 
