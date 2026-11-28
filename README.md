@@ -2,7 +2,7 @@
 
 Co-op multiplayer mod for **Daisen** built on **BepInEx 6 (Unity IL2CPP, .NET 8)** using **Steamworks P2P** networking (`steam_api64.dll`).
 
-Current mod version: `0.15.3` (protocol version `21`).
+Current mod version: `0.16.0` (protocol version `22`).
 
 ## Repository Structure
 
@@ -59,3 +59,17 @@ This compiles `src/DaiCoop/DaiCoop.csproj` and copies `DaiCoop.dll` to `$DAISEN_
 - `F4` — Test
 - `F5` — Join from clipboard
 - `F10` — Toggle HUD
+
+## Releasing (GitHub Actions CI/CD)
+
+Pushing a version tag (`v*`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `DaiCoop.dll` in `Release` mode and publishes a GitHub Release with `DaiCoop.dll` and a ready-to-extract `DaiCoop-<tag>.zip`.
+
+Because Daisen's `BepInEx/core/*.dll` and `BepInEx/interop/*.dll` are not stored in Git, add one of these repository secrets in **Settings → Secrets and variables → Actions** before tagging:
+- `BEPINEX_DEPS_URL` — direct download URL to a zip containing `BepInEx/core/` and `BepInEx/interop/`, or
+- `BEPINEX_DEPS_ZIP_B64` — base64-encoded zip containing `BepInEx/core/` and `BepInEx/interop/`.
+
+To create a release:
+```bash
+git tag v0.16.0
+git push origin v0.16.0
+```

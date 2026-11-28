@@ -30,7 +30,8 @@ internal enum CoopMessage : byte
     Pong = 22,
     EnemyProjectileSpawn = 23,
     TrainingScene = 24,
-    HubState = 25
+    HubState = 25,
+    SandboxSpawn = 26
 }
 
 // Steam's legacy P2P entry points are present in the game's steam_api64.dll,
@@ -38,7 +39,7 @@ internal enum CoopMessage : byte
 internal static class CoopTransport
 {
     private const uint Magic = 0x44414943; // DAIC
-    internal const byte Version = 21;
+    internal const byte Version = 22;
     private const int Channel = 7;
     private const int MaxPacketSize = 2048;
     private static readonly byte[] ReceiveBuffer = new byte[MaxPacketSize];

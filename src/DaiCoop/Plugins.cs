@@ -19,6 +19,9 @@ using Daisen.AI;
 using Daisen.Service;
 using Daisen.DialogueSystem;
 using Daisen.NPC;
+using Daisen.ToolPanel.Core;
+using Daisen.ToolPanel.SpawnMenu.Data;
+using Daisen.ToolPanel.SpawnMenu.UI;
 using CarletEcosystem.CarletOS;
 using CarletEcosystem.CarletOS.Core;
 using HonamiAnimationSystem.Runtime.Core;
@@ -28,15 +31,16 @@ using UnityEngine.SceneManagement;
 using Il2CppInterop.Runtime;
 namespace DaiCoop;
 
-[BepInPlugin("inter360.daisen.coop", "Daisen Coop", "0.15.3")]
+[BepInPlugin("inter360.daisen.coop", "Daisen Coop", Version)]
 public class Plugin : BasePlugin
 {
+    internal const string Version = "0.16.0";
     internal static new ManualLogSource Log;
 
     public override void Load()
     {
         Log = base.Log;
-        Log.LogInfo("DaiCoop v0.15.3 завантажено! (F1: Створити, F2: Знайти, F3: Вийти, F4: Тест, F5: Вхід з буфера, F10: HUD)");
+        Log.LogInfo($"DaiCoop v{Version} завантажено! (F1: Створити, F2: Знайти, F3: Вийти, F4: Тест, F5: Вхід з буфера, F10: HUD)");
 
         ClassInjector.RegisterTypeInIl2Cpp<CoopManager>();
         ClassInjector.RegisterTypeInIl2Cpp<TracerFade>();
@@ -295,6 +299,21 @@ public static class CoopEventStopPatch
     }
 }
 
+[HarmonyPatch(typeof(SpawnItemButton), nameof(SpawnItemButton.OnItemClicked))]
+public static class CoopSandboxSpawnPatch
+{
+    public static void Prefix(out int __state)
+    {
+        __state = SpawnedObjectsTracker._spawnedObjects != null ? SpawnedObjectsTracker._spawnedObjects.Count : 0;
+    }
+
+    public static void Postfix(SpawnItemButton __instance, int __state)
+    {
+        try { CoopManager.Instance?.OnSandboxItemSpawned(__instance, __state); }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP SANDBOX] Spawn sync: {ex.Message}"); }
+    }
+}
+
 public class TracerFade : MonoBehaviour
 {
     public LineRenderer Line;
@@ -442,6 +461,8 @@ public class CoopManager : MonoBehaviour
         public int HostIndex;
         public int GuestIndex;
         public string Name;
+        public GameObject HostEnemy;
+        public Health HostHealth;
         public GameObject GuestEnemy;
         public Health GuestHealth;
         public HonamiAnimator HostAnimator;
@@ -472,6 +493,16 @@ public class CoopManager : MonoBehaviour
     private readonly Dictionary<int, EnemyBinding> _enemyBindings = new();
     private readonly Dictionary<IntPtr, EnemyBinding> _guestAnimationBindings = new();
     private readonly Dictionary<int, int> _guestEnemyToHost = new();
+    private readonly Dictionary<int, (GameObject Enemy, Health Health, string Kind, string Path)> _freeHostEnemies = new();
+    private readonly Dictionary<IntPtr, int> _freeHostEnemyIds = new();
+    private readonly Dictionary<int, (GameObject Enemy, Health Health, string Kind, string Path)> _freeGuestEnemies = new();
+    private readonly Dictionary<IntPtr, int> _freeGuestEnemyIds = new();
+    private int _nextFreeHostEnemyId;
+    private int _nextFreeGuestEnemyId;
+    private string _enemySyncScene;
+    private string _cachedFreeSceneName;
+    private bool _cachedFreeSceneResult;
+    private float _cachedFreeSceneAt;
     private float _enemyStateTimer;
     private float _enemyReliableTimer;
     private float _enemyCandidateTimer;
@@ -533,8 +564,16 @@ public class CoopManager : MonoBehaviour
     private string _hubMariaActionParameter;
     private int _hubMariaActionIndex;
     private string _loggedMariaAnimationState;
+    private bool _guestWaveStarted;
+    private int _hostStartWave = 1;
+    private int _guestOriginalStartWave = -1;
+    private float _flashlightSearchAt;
+    private readonly Dictionary<string, float> _hubPowerRequestAt = new();
 
-    private const string LobbyFilterKey = "daicoop_v21";
+    // Guests run their own local copy of each hub computer; the host only mirrors power state.
+    private static readonly bool GuestMayUseHubComputers = true;
+
+    private const string LobbyFilterKey = "daicoop_v22";
     private const string LobbyFilterVal = "active";
 
     private Callback<LobbyCreated_t> _lobbyCreatedCb;
@@ -635,7 +674,7 @@ public class CoopManager : MonoBehaviour
                         if (_scenePrepareTimer >= 2f)
                         {
                             _scenePrepareTimer = 0f;
-                            SendPeer(CoopMessage.ScenePrepare, true, w => w.Write(_sessionScene));
+                            SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
                         }
                     }
                     CheckSceneReady();
@@ -760,7 +799,7 @@ public class CoopManager : MonoBehaviour
         GUI.skin.label.fontSize = 13;
         GUI.skin.label.normal.textColor = Color.white;
 
-        GUI.Box(new Rect(14, 14, 340, 128), "DaiCoop v0.15.2 (F10 - приховати)");
+        GUI.Box(new Rect(14, 14, 340, 128), $"DaiCoop v{Plugin.Version} (F10 - приховати)");
         GUI.Label(new Rect(24, 38, 320, 22), $"Статус: {_statusText}");
 
         if (_currentLobby != CSteamID.Nil)
@@ -857,7 +896,8 @@ public class CoopManager : MonoBehaviour
         _registeredPlayerScene = SceneManager.GetActiveScene().name;
         _registeredPlayerFrame = Time.frameCount;
         _localHealth = player.GetComponentInChildren<PlayerHealth>();
-        _localFlashlight = player.GetComponentInChildren<PlayerFlashlight>();
+        _localFlashlight = player.GetComponentInChildren<PlayerFlashlight>(true);
+        _flashlightSearchAt = 0f;
         _localNeck = player.transform.Find("Neck");
 
         var cc = player.GetComponent<CharacterController>();
@@ -1114,6 +1154,14 @@ public class CoopManager : MonoBehaviour
         _hubMariaActionParameter = null;
         _hubMariaActionIndex = 0;
         _loggedMariaAnimationState = null;
+        _guestWaveStarted = false;
+        _hostStartWave = 1;
+        _hubPowerRequestAt.Clear();
+        _enemySyncScene = null;
+        _cachedFreeSceneName = null;
+        _cachedFreeSceneResult = false;
+        _cachedFreeSceneAt = 0f;
+        RestoreGuestStartWave();
     }
 
     private void OnPeerTimedOut()
@@ -1242,11 +1290,11 @@ public class CoopManager : MonoBehaviour
                 HandleRemoteShot(hit, targetIndex, targetName, damage, bodyIndex);
                 break;
             case CoopMessage.EnemyHit:
-                if (IsHost && reader.ReadString() == _sessionScene && _sessionScene != null)
+                if (IsHost && ActiveEnemyScene() is string hitScene && reader.ReadString() == hitScene)
                     ApplyGuestEnemyHit(reader);
                 break;
             case CoopMessage.EnemyPlayerDamage:
-                if (!IsHost && reader.ReadString() == _sessionScene && _sessionScene != null
+                if (!IsHost && ActiveEnemyScene() is string dmgScene && reader.ReadString() == dmgScene
                     && sequence > _lastEnemyPlayerDamageSequence)
                 {
                     _lastEnemyPlayerDamageSequence = sequence;
@@ -1257,6 +1305,7 @@ public class CoopManager : MonoBehaviour
                 if (IsHost) return;
                 string scene = reader.ReadString();
                 if (string.IsNullOrWhiteSpace(scene) || scene.Length > 128) return;
+                int hostStartWave = reader.BaseStream.Length - reader.BaseStream.Position >= sizeof(int) ? reader.ReadInt32() : 1;
                 if (_sessionScene == scene)
                 {
                     if (_guestLoadStarted)
@@ -1264,6 +1313,7 @@ public class CoopManager : MonoBehaviour
                     return;
                 }
                 if (_sessionScene != null) return;
+                ApplyHostStartWave(hostStartWave);
                 StartGuestScene(scene);
                 break;
             case CoopMessage.TrainingScene:
@@ -1271,8 +1321,11 @@ public class CoopManager : MonoBehaviour
                 string trainingScene = reader.ReadString();
                 if (string.IsNullOrWhiteSpace(trainingScene) || trainingScene.Length > 128
                     || trainingScene == "SceneLoader") break;
-                if (_trainingTarget == null && trainingScene != "TrainingSpheresMenu"
-                    && !(trainingScene == "MainMenu" && _currentSceneName == "BloodstormHUB")) break;
+                bool allowedFreeStart = trainingScene == "TrainingSpheresMenu"
+                    || trainingScene == "Sandbox" || trainingScene == "SandboxTrainingSpheres"
+                    || (trainingScene == "MainMenu" && _currentSceneName == "BloodstormHUB");
+                if (_trainingTarget == null && !allowedFreeStart
+                    && !IsTrainingContext(_currentSceneName) && !IsSandboxScene(_currentSceneName)) break;
                 if (_trainingTarget != trainingScene)
                 {
                     if (_trainingTarget == null)
@@ -1368,15 +1421,15 @@ public class CoopManager : MonoBehaviour
                 _desiredEventName = activeEvent;
                 break;
             case CoopMessage.EnemyCandidates:
-                if (IsHost && reader.ReadString() == _sessionScene && _bloodstormManager != null)
+                if (IsHost && ActiveEnemyScene() is string candScene && reader.ReadString() == candScene)
                     BindWaveEnemies(reader);
                 break;
             case CoopMessage.EnemyBind:
-                if (!IsHost && reader.ReadString() == _sessionScene && _bloodstormManager != null)
+                if (!IsHost && ActiveEnemyScene() is string bindScene && reader.ReadString() == bindScene)
                     BindGuestEnemy(reader);
                 break;
             case CoopMessage.EnemyState:
-                if (!IsHost && reader.ReadString() == _sessionScene)
+                if (!IsHost && ActiveEnemyScene() is string stateScene && reader.ReadString() == stateScene)
                 {
                     if (sequence <= _lastEnemyStateSequence) break;
                     _lastEnemyStateSequence = sequence;
@@ -1384,12 +1437,15 @@ public class CoopManager : MonoBehaviour
                 }
                 break;
             case CoopMessage.EnemyProjectile:
-                if (!IsHost && reader.ReadString() == _sessionScene)
+                if (!IsHost && ActiveEnemyScene() is string projScene && reader.ReadString() == projScene)
                     HandleEnemyProjectile(reader);
                 break;
             case CoopMessage.EnemyProjectileSpawn:
-                if (!IsHost && reader.ReadString() == _sessionScene)
+                if (!IsHost && ActiveEnemyScene() is string spawnScene && reader.ReadString() == spawnScene)
                     SpawnGuestProjectile(reader);
+                break;
+            case CoopMessage.SandboxSpawn:
+                HandleSandboxSpawn(reader);
                 break;
         }
     }
@@ -1398,9 +1454,41 @@ public class CoopManager : MonoBehaviour
     {
         if (scene == "TrainingSpheresMenu") return true;
         // Every sphere level owns this manager, regardless of its scene name.
-        var manager = UnityEngine.Object.FindObjectOfType<TrainingSphereManager>();
+        var manager = TrainingSphereManager.Instance ?? UnityEngine.Object.FindObjectOfType<TrainingSphereManager>();
         return manager != null && manager.gameObject.scene.name == scene;
     }
+
+    private static bool IsSandboxScene(string scene)
+    {
+        if (string.IsNullOrWhiteSpace(scene)) return false;
+        if (scene == "Sandbox" || scene == "SandboxTrainingSpheres") return true;
+        var panel = UnityEngine.Object.FindObjectOfType<ToolPanelManager>();
+        return panel != null && panel.gameObject.scene.name == scene;
+    }
+
+    private bool IsFreeEnemySyncScene(string scene)
+    {
+        if (_bloodstormManager != null || string.IsNullOrWhiteSpace(scene)) return false;
+        if (scene == "MainMenu" || scene == "BloodstormHUB" || scene == "SceneLoader" || scene == "TrainingSpheresMenu")
+            return false;
+        float now = Time.realtimeSinceStartup;
+        if (_cachedFreeSceneName == scene && now - _cachedFreeSceneAt < 1f)
+            return _cachedFreeSceneResult;
+        _cachedFreeSceneName = scene;
+        _cachedFreeSceneAt = now;
+        var training = TrainingSphereManager.Instance ?? UnityEngine.Object.FindObjectOfType<TrainingSphereManager>();
+        bool isTrainingLevel = training != null && training.gameObject.scene.name == scene;
+        _cachedFreeSceneResult = isTrainingLevel || IsSandboxScene(scene);
+        return _cachedFreeSceneResult;
+    }
+
+    private string ActiveEnemyScene()
+    {
+        if (_bloodstormManager != null && _sessionScene != null) return _sessionScene;
+        return IsFreeEnemySyncScene(_currentSceneName) ? _currentSceneName : null;
+    }
+
+    private int ActiveEnemyWave() => _bloodstormManager != null ? _bloodstormManager.CurrentWave : 0;
 
     private void UpdateTrainingTransition()
     {
@@ -1429,7 +1517,7 @@ public class CoopManager : MonoBehaviour
         {
             var loader = BasicSceneLoader.Instance;
             if (_currentSceneName == "SceneLoader") return;
-            if (loader != null && IsTrainingContext(_currentSceneName))
+            if (loader != null && (IsTrainingContext(_currentSceneName) || IsSandboxScene(_currentSceneName)))
             {
                 Plugin.Log.LogInfo($"[COOP TRAINING] Guest loader starting {_trainingTarget}");
                 loader.StartScene();
@@ -1454,7 +1542,7 @@ public class CoopManager : MonoBehaviour
 
     public bool CanUseHubComputer(BaseInteractDetect interactable)
     {
-        if (IsHost || !_peerReady || !IsHubScene(_currentSceneName) || interactable == null)
+        if (GuestMayUseHubComputers || IsHost || !_peerReady || !IsHubScene(_currentSceneName) || interactable == null)
             return true;
         var computer = interactable.GetComponent<CarletPlayerInteract>();
         if (computer == null || computer.Pointer != interactable.Pointer) return true;
@@ -1554,19 +1642,23 @@ public class CoopManager : MonoBehaviour
                 {
                     w.Write(HierarchyPath(computers[i].transform));
                     w.Write((byte)computers[i].CurrentState);
-                    w.Write(computers[i].IsUpdating);
-                    var labels = computers[i].GetComponentsInChildren<TMPro.TMP_Text>(true);
-                    int labelCount = Math.Min(labels.Length, 6);
-                    w.Write((byte)labelCount);
-                    for (int j = 0; j < labelCount; j++)
-                    {
-                        string value = labels[j].text ?? "";
-                        w.Write(value.Length > 80 ? value.Substring(0, 80) : value);
-                    }
                 }
             });
         }
     }
+
+    private static bool IsLocalPlayerInsideComputer()
+    {
+        foreach (var interact in UnityEngine.Object.FindObjectsOfType<CarletPlayerInteract>())
+        {
+            try { if (interact != null && interact._isInComputer) return true; }
+            catch { }
+        }
+        return false;
+    }
+
+    private static bool IsPoweredState(CarletSystemState state) =>
+        state != CarletSystemState.PowerOff && state != CarletSystemState.ShuttingDown;
 
     private void ApplyHubState(BinaryReader reader)
     {
@@ -1588,6 +1680,9 @@ public class CoopManager : MonoBehaviour
             }
         }
         int count = reader.ReadByte();
+        // Each player runs an independent CarletOS instance. While the guest is operating a
+        // computer, the host must not touch it (forcing state/labels froze the guest's screen).
+        bool guestBusy = GuestMayUseHubComputers && IsLocalPlayerInsideComputer();
         var computers = HubComputers();
         var byPath = new Dictionary<string, CarletMotherboard>(computers.Length);
         foreach (var computer in computers) byPath[HierarchyPath(computer.transform)] = computer;
@@ -1595,19 +1690,21 @@ public class CoopManager : MonoBehaviour
         {
             string path = reader.ReadString();
             var state = (CarletSystemState)reader.ReadByte();
-            bool updating = reader.ReadBoolean();
-            int labelCount = reader.ReadByte();
-            var values = new string[labelCount];
-            for (int j = 0; j < labelCount; j++) values[j] = reader.ReadString();
-            if (!byPath.TryGetValue(path, out var computer)) continue;
-            bool shouldBeOn = state != CarletSystemState.PowerOff && state != CarletSystemState.ShuttingDown;
-            bool isOn = computer.CurrentState != CarletSystemState.PowerOff && computer.CurrentState != CarletSystemState.ShuttingDown;
-            if (shouldBeOn && !isOn) computer.PowerOnInstant();
-            else if (!shouldBeOn && isOn) computer.PowerOff(false);
-            if (computer.IsUpdating != updating) computer.SetUpdateCarlet(updating);
-            var labels = computer.GetComponentsInChildren<TMPro.TMP_Text>(true);
-            for (int j = 0; j < Math.Min(labels.Length, labelCount); j++)
-                if (labels[j].text != values[j]) labels[j].text = values[j];
+            if (guestBusy || !byPath.TryGetValue(path, out var computer)) continue;
+            bool shouldBeOn = IsPoweredState(state);
+            bool isOn = IsPoweredState(computer.CurrentState);
+            if (shouldBeOn == isOn || computer.IsBooting) continue;
+            // PowerOn has a start-up delay, so do not re-issue the command every packet.
+            if (_hubPowerRequestAt.TryGetValue(path, out float last) && Time.realtimeSinceStartup - last < 10f) continue;
+            _hubPowerRequestAt[path] = Time.realtimeSinceStartup;
+            try
+            {
+                // Full boot (BIOS -> OS -> login) so the guest's CarletOS initializes like a normal PC.
+                if (shouldBeOn) computer.PowerOn(true);
+                else computer.PowerOff(true);
+                Plugin.Log.LogInfo($"[COOP HUB] Guest computer {(shouldBeOn ? "power on" : "power off")}: {path}");
+            }
+            catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HUB] Computer power sync {path}: {ex.Message}"); }
         }
     }
 
@@ -1632,10 +1729,13 @@ public class CoopManager : MonoBehaviour
     {
         string target = SceneLoading.sceneToLoad;
         bool trainingRoute = target == "TrainingSpheresMenu"
-            || (target == "MainMenu" && (_currentSceneName == "BloodstormHUB" || _trainingTarget != null))
-            || (_trainingTarget != null && !string.IsNullOrWhiteSpace(target) && target != "SceneLoader"
+            || target == "Sandbox" || target == "SandboxTrainingSpheres"
+            || (target == "MainMenu" && (_currentSceneName == "BloodstormHUB" || _trainingTarget != null
+                || IsTrainingContext(_currentSceneName) || IsSandboxScene(_currentSceneName)))
+            || ((_trainingTarget != null || IsTrainingContext(_currentSceneName) || IsSandboxScene(_currentSceneName))
+                && !string.IsNullOrWhiteSpace(target) && target != "SceneLoader" && target != "BloodstormHUB"
                 && (_currentSceneName == "SceneLoader" || _currentSceneName == "MainMenu"
-                    || IsTrainingContext(_currentSceneName)));
+                    || IsTrainingContext(_currentSceneName) || IsSandboxScene(_currentSceneName)));
         if (trainingRoute
             && _peerReady && _partnerSteamId != CSteamID.Nil)
         {
@@ -1666,9 +1766,10 @@ public class CoopManager : MonoBehaviour
             if (_sessionScene == null)
             {
                 _sessionScene = target;
+                _hostStartWave = ReadLocalStartWave();
                 _statusText = $"Завантаження {target}";
-                Plugin.Log.LogInfo($"[COOP SCENE] Host starting original loader for {target}");
-                SendPeer(CoopMessage.ScenePrepare, true, w => w.Write(target));
+                Plugin.Log.LogInfo($"[COOP SCENE] Host starting original loader for {target}, start wave {_hostStartWave}");
+                SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
             }
             return true;
         }
@@ -1683,6 +1784,50 @@ public class CoopManager : MonoBehaviour
         }
         Plugin.Log.LogWarning($"[COOP SCENE] Guest target mismatch: expected {_sessionScene}, got {target}");
         return false;
+    }
+
+    private void WriteScenePrepare(BinaryWriter writer)
+    {
+        writer.Write(_sessionScene ?? "");
+        writer.Write(_hostStartWave);
+    }
+
+    private static int ReadLocalStartWave()
+    {
+        try { return Math.Clamp(BloodstormStaticData.StartWave, 1, 100000); }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[COOP WAVE] Could not read start wave: {ex.Message}");
+            return 1;
+        }
+    }
+
+    // The guest's own start wave (chosen in its hub) must not leak into a host-led run,
+    // otherwise BloodstormManager.Start() begins at a different wave and the arena hangs.
+    private void ApplyHostStartWave(int hostStartWave)
+    {
+        if (hostStartWave < 1 || hostStartWave > 100000) hostStartWave = 1;
+        _hostStartWave = hostStartWave;
+        try
+        {
+            int local = BloodstormStaticData.StartWave;
+            if (_guestOriginalStartWave < 0) _guestOriginalStartWave = local;
+            if (local != hostStartWave)
+            {
+                BloodstormStaticData.SetStartWave(hostStartWave);
+                Plugin.Log.LogInfo($"[COOP WAVE] Guest start wave {local} -> host start wave {hostStartWave}");
+            }
+        }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP WAVE] Could not apply host start wave: {ex.Message}"); }
+    }
+
+    private void RestoreGuestStartWave()
+    {
+        if (_guestOriginalStartWave < 0) return;
+        int original = _guestOriginalStartWave;
+        _guestOriginalStartWave = -1;
+        try { BloodstormStaticData.SetStartWave(original); }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP WAVE] Could not restore start wave: {ex.Message}"); }
     }
 
     private void StartGuestScene(string scene)
@@ -1746,16 +1891,19 @@ public class CoopManager : MonoBehaviour
     {
         var manager = _bloodstormManager;
         if (manager == null) return;
+        // Before the guest has run any wave, its own start wave (from its save/menu) is irrelevant:
+        // always align the counter to whatever wave the host requested.
+        if (!_guestWaveStarted && _pendingRemoteWaveNumber != manager.CurrentWave + 1)
+        {
+            int previous = manager.CurrentWave;
+            manager._startWave = _pendingRemoteWaveNumber;
+            manager._currentWave = _pendingRemoteWaveNumber - 1;
+            Plugin.Log.LogInfo($"[COOP WAVE] Guest aligned starting wave {previous + 1} -> {_pendingRemoteWaveNumber}");
+        }
         if (_pendingRemoteWaveNumber <= manager.CurrentWave)
         {
             _pendingRemoteWave = false;
             return;
-        }
-        if (manager.CurrentWave == 0 && _pendingRemoteWaveNumber > 1)
-        {
-            manager._startWave = _pendingRemoteWaveNumber;
-            manager._currentWave = _pendingRemoteWaveNumber - 1;
-            Plugin.Log.LogInfo($"[COOP WAVE] Guest aligned starting wave to {_pendingRemoteWaveNumber}");
         }
         if (_pendingRemoteWaveNumber != manager.CurrentWave + 1)
         {
@@ -1766,6 +1914,7 @@ public class CoopManager : MonoBehaviour
         if (_pendingRemoteWaveNumber > 1) ReleaseGuestEnemy();
         _allowWaveStart = true;
         _guestWaveBlocked = false;
+        _guestWaveStarted = true;
         SetWaveRandomState(_pendingRemoteWaveNumber);
         try { manager.StartNextWave(); }
         finally { _allowWaveStart = false; }
@@ -1916,131 +2065,445 @@ public class CoopManager : MonoBehaviour
             manager.StartNextWave();
     }
 
-    private static bool IsSupportedEnemy(string name) => name == "Corpse (Clone)" || name == "Infantryman (Clone)"
-        || name == "LineDronePatamorph (Clone)" || name == "DronePatamorph (Clone)";
+    private static string NormalizeEnemyKind(string name) => name switch
+    {
+        "Corpse (Clone)" or "Corpse" => "Corpse",
+        "Infantryman (Clone)" or "Infantryman" => "Infantryman",
+        "LineDronePatamorph (Clone)" or "LineDronePatamorph" => "LineDronePatamorph",
+        "DronePatamorph (Clone)" or "DronePatamorph" or "ArcDronePatamorph" => "ArcDronePatamorph",
+        _ => null
+    };
+
+    private static string GetEnemyKind(GameObject enemy)
+    {
+        if (enemy == null) return null;
+        if (enemy.GetComponentInChildren<Corpse>() != null) return "Corpse";
+        if (enemy.GetComponentInChildren<Infantryman>() != null) return "Infantryman";
+        if (enemy.GetComponentInChildren<LineDronePatamorph>() != null) return "LineDronePatamorph";
+        if (enemy.GetComponentInChildren<ArcDronePatamorph>() != null) return "ArcDronePatamorph";
+        return null;
+    }
+
+    private static bool IsSupportedEnemy(string name) => NormalizeEnemyKind(name) != null;
 
     private static bool CanControlEnemy(GameObject enemy, string name)
     {
         if (enemy == null) return false;
-        return name switch
+        return NormalizeEnemyKind(name) switch
         {
-            "Corpse (Clone)" => enemy.GetComponentInChildren<Corpse>() != null,
-            "Infantryman (Clone)" => enemy.GetComponentInChildren<Infantryman>() != null,
-            "LineDronePatamorph (Clone)" => enemy.GetComponentInChildren<LineDronePatamorph>() != null,
-            "DronePatamorph (Clone)" => enemy.GetComponentInChildren<ArcDronePatamorph>() != null,
+            "Corpse" => enemy.GetComponentInChildren<Corpse>() != null,
+            "Infantryman" => enemy.GetComponentInChildren<Infantryman>() != null,
+            "LineDronePatamorph" => enemy.GetComponentInChildren<LineDronePatamorph>() != null,
+            "ArcDronePatamorph" => enemy.GetComponentInChildren<ArcDronePatamorph>() != null,
             _ => false
         };
     }
 
     private static void PauseEnemyAI(GameObject enemy, string name, bool pause)
     {
-        switch (name)
+        switch (NormalizeEnemyKind(name))
         {
-            case "Corpse (Clone)": enemy.GetComponentInChildren<Corpse>()?.SetAIPaused(pause); break;
-            case "Infantryman (Clone)": enemy.GetComponentInChildren<Infantryman>()?.SetAIPaused(pause); break;
-            case "LineDronePatamorph (Clone)": enemy.GetComponentInChildren<LineDronePatamorph>()?.SetAIPaused(pause); break;
-            case "DronePatamorph (Clone)": enemy.GetComponentInChildren<ArcDronePatamorph>()?.SetAIPaused(pause); break;
+            case "Corpse": enemy.GetComponentInChildren<Corpse>()?.SetAIPaused(pause); break;
+            case "Infantryman": enemy.GetComponentInChildren<Infantryman>()?.SetAIPaused(pause); break;
+            case "LineDronePatamorph": enemy.GetComponentInChildren<LineDronePatamorph>()?.SetAIPaused(pause); break;
+            case "ArcDronePatamorph": enemy.GetComponentInChildren<ArcDronePatamorph>()?.SetAIPaused(pause); break;
         }
     }
 
     private static HonamiAnimator GetEnemyAnimator(GameObject enemy, string name)
     {
-        if (name == "Corpse (Clone)") return enemy.GetComponentInChildren<CorpseAnimation>()?.animator;
-        if (name == "Infantryman (Clone)") return enemy.GetComponentInChildren<InfantrymanAnimation>()?.animator;
+        string kind = NormalizeEnemyKind(name);
+        if (kind == "Corpse") return enemy.GetComponentInChildren<CorpseAnimation>()?.animator;
+        if (kind == "Infantryman") return enemy.GetComponentInChildren<InfantrymanAnimation>()?.animator;
         return null;
+    }
+
+    private bool TryGetHostEnemy(EnemyBinding binding, out GameObject enemy, out Health health, out bool alive)
+    {
+        enemy = null; health = null; alive = false;
+        if (binding == null) return false;
+        if (_bloodstormManager != null)
+        {
+            var points = _bloodstormManager.spawnPoints;
+            if (points == null || binding.HostIndex < 0 || binding.HostIndex >= points.Length) return false;
+            var point = points[binding.HostIndex];
+            enemy = point?.SpawnedEnemy;
+            health = point?.SpawnedEnemyHealth;
+            alive = enemy != null && health != null && point.IsEnemyAlive && health.CurrentHealth > 0;
+            return enemy != null;
+        }
+        enemy = binding.HostEnemy;
+        health = binding.HostHealth;
+        alive = enemy != null && health != null && enemy.activeInHierarchy && health.CurrentHealth > 0;
+        return enemy != null;
+    }
+
+    private void EnsureEnemySyncScene(string activeScene)
+    {
+        if (_enemySyncScene == activeScene) return;
+        ReleaseGuestEnemy();
+        _enemySyncScene = activeScene;
+    }
+
+    private static void CollectFreeSceneEnemies(
+        string scene,
+        Dictionary<int, (GameObject Enemy, Health Health, string Kind, string Path)> table,
+        Dictionary<IntPtr, int> ids,
+        ref int nextId)
+    {
+        int idCursor = nextId;
+        void Scan<T>(string kind) where T : Component
+        {
+            foreach (var comp in UnityEngine.Object.FindObjectsOfType<T>())
+            {
+                if (comp == null || !comp.gameObject.activeInHierarchy || comp.gameObject.scene.name != scene) continue;
+                var health = comp.GetComponentInParent<Health>() ?? comp.GetComponentInChildren<Health>();
+                if (health == null || health.TryCast<PlayerHealth>() != null || health.CurrentHealth <= 0) continue;
+                var enemyGo = health.gameObject;
+                if (ids.ContainsKey(enemyGo.Pointer)) continue;
+                int id = idCursor++;
+                ids[enemyGo.Pointer] = id;
+                table[id] = (enemyGo, health, kind, HierarchyPath(enemyGo.transform));
+            }
+        }
+        Scan<Corpse>("Corpse");
+        Scan<Infantryman>("Infantryman");
+        Scan<LineDronePatamorph>("LineDronePatamorph");
+        Scan<ArcDronePatamorph>("ArcDronePatamorph");
+        nextId = idCursor;
+    }
+
+    private static GameObject FindSpawnPrefab(string prefabName)
+    {
+        if (string.IsNullOrEmpty(prefabName)) return null;
+        foreach (var data in Resources.FindObjectsOfTypeAll<SpawnItemData>())
+        {
+            if (data != null && data.Prefab != null && data.Prefab.name == prefabName)
+                return data.Prefab;
+        }
+        return null;
+    }
+
+    private int RegisterFreeHostEnemy(GameObject enemyGo, out string kind, out Health health)
+    {
+        kind = GetEnemyKind(enemyGo);
+        health = enemyGo != null ? (enemyGo.GetComponentInParent<Health>() ?? enemyGo.GetComponentInChildren<Health>()) : null;
+        if (enemyGo == null || kind == null || health == null || health.TryCast<PlayerHealth>() != null)
+            return -1;
+        var rootGo = health.gameObject;
+        if (!_freeHostEnemyIds.TryGetValue(rootGo.Pointer, out int hostIndex))
+        {
+            hostIndex = _nextFreeHostEnemyId++;
+            _freeHostEnemyIds[rootGo.Pointer] = hostIndex;
+            _freeHostEnemies[hostIndex] = (rootGo, health, kind, HierarchyPath(rootGo.transform));
+        }
+        if (!_enemyBindings.ContainsKey(hostIndex))
+        {
+            _enemyBindings[hostIndex] = new EnemyBinding
+            {
+                Wave = 0,
+                HostIndex = hostIndex,
+                GuestIndex = hostIndex,
+                Name = kind,
+                HostEnemy = rootGo,
+                HostHealth = health,
+                HostAnimator = GetEnemyAnimator(rootGo, kind)
+            };
+        }
+        return hostIndex;
+    }
+
+    public void OnSandboxItemSpawned(SpawnItemButton button, int beforeCount)
+    {
+        if (!_peerReady || !IsSandboxScene(_currentSceneName) || _bloodstormManager != null) return;
+        string prefabName = button?.itemData?.Prefab?.name;
+        var list = SpawnedObjectsTracker._spawnedObjects;
+        if (string.IsNullOrEmpty(prefabName) || list == null || list.Count <= beforeCount) return;
+        EnsureEnemySyncScene(_currentSceneName);
+        for (int i = list.Count - 1; i >= beforeCount; i--)
+        {
+            var go = list[i];
+            if (go == null) continue;
+            Vector3 pos = go.transform.position;
+            Quaternion rot = go.transform.rotation;
+            if (IsHost)
+            {
+                int hostIndex = RegisterFreeHostEnemy(go, out string kind, out _);
+                string scene = _currentSceneName;
+                SendPeer(CoopMessage.SandboxSpawn, true, w =>
+                {
+                    w.Write(scene); w.Write(prefabName); w.Write(hostIndex);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                });
+                Plugin.Log.LogInfo($"[COOP SANDBOX] Host spawned {prefabName} hostIndex={hostIndex}");
+            }
+            else
+            {
+                list.RemoveAt(i);
+                UnityEngine.Object.Destroy(go);
+                string scene = _currentSceneName;
+                SendPeer(CoopMessage.SandboxSpawn, true, w =>
+                {
+                    w.Write(scene); w.Write(prefabName); w.Write(-1);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                });
+                Plugin.Log.LogInfo($"[COOP SANDBOX] Guest requested spawn {prefabName}");
+            }
+        }
+    }
+
+    private void HandleSandboxSpawn(BinaryReader reader)
+    {
+        string scene = reader.ReadString();
+        string prefabName = reader.ReadString();
+        int hostIndex = reader.ReadInt32();
+        Vector3 pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        Quaternion rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        if (scene != _currentSceneName || !IsSandboxScene(_currentSceneName) || _bloodstormManager != null
+            || string.IsNullOrEmpty(prefabName) || prefabName.Length > 128
+            || !float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)) return;
+        EnsureEnemySyncScene(scene);
+        var prefab = FindSpawnPrefab(prefabName);
+        if (prefab == null)
+        {
+            Plugin.Log.LogWarning($"[COOP SANDBOX] Prefab not found: {prefabName}");
+            return;
+        }
+        var spawned = UnityEngine.Object.Instantiate(prefab, pos, rot);
+        if (spawned == null) return;
+        SpawnedObjectsTracker.RegisterSpawnedObject(spawned);
+        if (IsHost)
+        {
+            int assignedIndex = RegisterFreeHostEnemy(spawned, out _, out _);
+            SendPeer(CoopMessage.SandboxSpawn, true, w =>
+            {
+                w.Write(scene); w.Write(prefabName); w.Write(assignedIndex);
+                w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+            });
+            Plugin.Log.LogInfo($"[COOP SANDBOX] Host fulfilled guest spawn {prefabName} hostIndex={assignedIndex}");
+            return;
+        }
+        if (hostIndex >= 0)
+        {
+            string kind = GetEnemyKind(spawned);
+            var health = spawned.GetComponentInParent<Health>() ?? spawned.GetComponentInChildren<Health>();
+            if (kind != null && health != null && health.TryCast<PlayerHealth>() == null)
+            {
+                var rootGo = health.gameObject;
+                int guestIndex = _nextFreeGuestEnemyId++;
+                _freeGuestEnemyIds[rootGo.Pointer] = guestIndex;
+                _freeGuestEnemies[guestIndex] = (rootGo, health, kind, HierarchyPath(rootGo.transform));
+                AttachGuestEnemyBinding(0, hostIndex, guestIndex, kind, rootGo, health);
+            }
+        }
+        Plugin.Log.LogInfo($"[COOP SANDBOX] Guest spawned {prefabName} hostIndex={hostIndex}");
+    }
+
+    private void AttachGuestEnemyBinding(int wave, int hostIndex, int guestIndex, string name, GameObject enemy, Health health)
+    {
+        if (enemy == null || health == null || _enemyBindings.ContainsKey(hostIndex) || _guestEnemyToHost.ContainsKey(guestIndex)) return;
+        string kind = NormalizeEnemyKind(name);
+        if (kind == null) return;
+        PauseEnemyAI(enemy, kind, true);
+        health.BlockDamage();
+        var binding = new EnemyBinding
+        {
+            Wave = wave,
+            HostIndex = hostIndex,
+            GuestIndex = guestIndex,
+            Name = name,
+            GuestEnemy = enemy,
+            GuestHealth = health,
+            GuestAnimator = GetEnemyAnimator(enemy, kind)
+        };
+        _enemyBindings.Add(hostIndex, binding);
+        _guestEnemyToHost.Add(guestIndex, hostIndex);
+        var animation = kind == "Corpse" ? (Component)enemy.GetComponentInChildren<CorpseAnimation>()
+            : kind == "Infantryman" ? enemy.GetComponentInChildren<InfantrymanAnimation>() : null;
+        if (animation != null)
+        {
+            if (kind == "Corpse") enemy.GetComponentInChildren<CorpseAnimation>().enabled = true;
+            else enemy.GetComponentInChildren<InfantrymanAnimation>().enabled = true;
+            _guestAnimationBindings[animation.Pointer] = binding;
+        }
+        if (binding.GuestAnimator != null) binding.GuestAnimator.enabled = true;
+        Plugin.Log.LogInfo($"[COOP ENEMY] Following wave={wave} host={hostIndex} local={guestIndex} type={name}");
     }
 
     private void SendWaveCandidates()
     {
-        var manager = _bloodstormManager;
-        var points = manager?.spawnPoints;
-        if (points == null || manager._isSpawning || manager._pendingSpawns != 0) return;
+        string activeScene = ActiveEnemyScene();
+        if (activeScene == null) return;
+        EnsureEnemySyncScene(activeScene);
         var candidates = new List<(int Index, string Name)>();
-        for (int i = 0; i < points.Length && candidates.Count < 48; i++)
+        if (_bloodstormManager != null)
         {
-            if (_guestEnemyToHost.ContainsKey(i)) continue;
-            var point = points[i];
-            var enemy = point?.SpawnedEnemy;
-            if (enemy != null && point.IsEnemyAlive && IsSupportedEnemy(enemy.name) && CanControlEnemy(enemy, enemy.name))
-                candidates.Add((i, enemy.name));
+            var manager = _bloodstormManager;
+            var points = manager.spawnPoints;
+            if (points == null || manager._isSpawning || manager._pendingSpawns != 0) return;
+            for (int i = 0; i < points.Length && candidates.Count < 48; i++)
+            {
+                if (_guestEnemyToHost.ContainsKey(i)) continue;
+                var point = points[i];
+                var enemy = point?.SpawnedEnemy;
+                if (enemy != null && point.IsEnemyAlive && IsSupportedEnemy(enemy.name) && CanControlEnemy(enemy, enemy.name))
+                    candidates.Add((i, enemy.name));
+            }
+        }
+        else
+        {
+            CollectFreeSceneEnemies(activeScene, _freeGuestEnemies, _freeGuestEnemyIds, ref _nextFreeGuestEnemyId);
+            foreach (var entry in _freeGuestEnemies)
+            {
+                if (candidates.Count >= 48) break;
+                if (_guestEnemyToHost.ContainsKey(entry.Key)) continue;
+                var (enemy, health, kind, path) = entry.Value;
+                if (enemy == null || health == null || !enemy.activeInHierarchy || health.CurrentHealth <= 0) continue;
+                string descriptor = path.Length <= 160 ? $"{kind}|{path}" : kind;
+                candidates.Add((entry.Key, descriptor));
+            }
         }
         if (candidates.Count == 0) return;
+        int wave = ActiveEnemyWave();
         SendPeer(CoopMessage.EnemyCandidates, true, w =>
         {
-            w.Write(_sessionScene); w.Write(manager.CurrentWave); w.Write((byte)candidates.Count);
+            w.Write(activeScene); w.Write(wave); w.Write((byte)candidates.Count);
             foreach (var candidate in candidates) { w.Write(candidate.Index); w.Write(candidate.Name); }
         });
     }
 
     private void BindWaveEnemies(BinaryReader reader)
     {
+        string activeScene = ActiveEnemyScene();
         int wave = reader.ReadInt32();
         int count = reader.ReadByte();
-        var manager = _bloodstormManager;
-        var points = manager?.spawnPoints;
-        if (wave != manager?.CurrentWave || count > 48 || points == null || manager._isSpawning || manager._pendingSpawns != 0) return;
+        if (activeScene == null || wave != ActiveEnemyWave() || count > 48) return;
+        EnsureEnemySyncScene(activeScene);
+        if (_bloodstormManager != null)
+        {
+            var manager = _bloodstormManager;
+            var points = manager.spawnPoints;
+            if (points == null || manager._isSpawning || manager._pendingSpawns != 0) return;
+            for (int i = 0; i < count; i++)
+            {
+                int guestIndex = reader.ReadInt32();
+                string name = reader.ReadString();
+                if (guestIndex < 0 || guestIndex >= points.Length || !IsSupportedEnemy(name)) continue;
+                EnemyBinding match = null;
+                foreach (var existing in _enemyBindings.Values)
+                    if (existing.Wave == wave && existing.GuestIndex == guestIndex) { match = existing; break; }
+                if (match == null)
+                {
+                    for (int hostIndex = 0; hostIndex < points.Length; hostIndex++)
+                    {
+                        if (_enemyBindings.ContainsKey(hostIndex)) continue;
+                        var point = points[hostIndex];
+                        var enemy = point?.SpawnedEnemy;
+                        if (enemy == null || !point.IsEnemyAlive || enemy.name != name || !CanControlEnemy(enemy, name)) continue;
+                        match = new EnemyBinding { Wave = wave, HostIndex = hostIndex, GuestIndex = guestIndex,
+                            Name = name, HostEnemy = enemy, HostHealth = point.SpawnedEnemyHealth, HostAnimator = GetEnemyAnimator(enemy, name) };
+                        _enemyBindings.Add(hostIndex, match);
+                        Plugin.Log.LogInfo($"[COOP ENEMY] Bound wave={wave} host={hostIndex} guest={guestIndex} type={name}");
+                        break;
+                    }
+                }
+                if (match != null)
+                    SendPeer(CoopMessage.EnemyBind, true, w =>
+                    {
+                        w.Write(activeScene); w.Write(wave); w.Write(match.HostIndex); w.Write(match.GuestIndex); w.Write(match.Name);
+                    });
+            }
+            return;
+        }
+
+        CollectFreeSceneEnemies(activeScene, _freeHostEnemies, _freeHostEnemyIds, ref _nextFreeHostEnemyId);
         for (int i = 0; i < count; i++)
         {
             int guestIndex = reader.ReadInt32();
-            string name = reader.ReadString();
-            if (guestIndex < 0 || guestIndex >= points.Length || !IsSupportedEnemy(name)) continue;
+            string descriptor = reader.ReadString();
+            int sep = descriptor.IndexOf('|');
+            string kind = NormalizeEnemyKind(sep >= 0 ? descriptor.Substring(0, sep) : descriptor);
+            string path = sep >= 0 ? descriptor.Substring(sep + 1) : "";
+            if (guestIndex < 0 || kind == null) continue;
             EnemyBinding match = null;
             foreach (var existing in _enemyBindings.Values)
-                if (existing.Wave == wave && existing.GuestIndex == guestIndex) { match = existing; break; }
+                if (existing.Wave == 0 && existing.GuestIndex == guestIndex) { match = existing; break; }
             if (match == null)
             {
-                for (int hostIndex = 0; hostIndex < points.Length; hostIndex++)
+                int chosenHost = -1;
+                if (!string.IsNullOrEmpty(path))
                 {
-                    if (_enemyBindings.ContainsKey(hostIndex)) continue;
-                    var point = points[hostIndex];
-                    var enemy = point?.SpawnedEnemy;
-                    if (enemy == null || !point.IsEnemyAlive || enemy.name != name || !CanControlEnemy(enemy, name)) continue;
-                    match = new EnemyBinding { Wave = wave, HostIndex = hostIndex, GuestIndex = guestIndex,
-                        Name = name, HostAnimator = GetEnemyAnimator(enemy, name) };
-                    _enemyBindings.Add(hostIndex, match);
-                    Plugin.Log.LogInfo($"[COOP ENEMY] Bound wave={wave} host={hostIndex} guest={guestIndex} type={name}");
-                    break;
+                    foreach (var entry in _freeHostEnemies)
+                    {
+                        if (_enemyBindings.ContainsKey(entry.Key)) continue;
+                        var (enemy, health, entryKind, entryPath) = entry.Value;
+                        if (enemy == null || health == null || !enemy.activeInHierarchy || health.CurrentHealth <= 0) continue;
+                        if (entryKind == kind && entryPath == path) { chosenHost = entry.Key; break; }
+                    }
+                }
+                if (chosenHost < 0)
+                {
+                    foreach (var entry in _freeHostEnemies)
+                    {
+                        if (_enemyBindings.ContainsKey(entry.Key)) continue;
+                        var (enemy, health, entryKind, _) = entry.Value;
+                        if (enemy == null || health == null || !enemy.activeInHierarchy || health.CurrentHealth <= 0) continue;
+                        if (entryKind == kind) { chosenHost = entry.Key; break; }
+                    }
+                }
+                if (chosenHost >= 0)
+                {
+                    var (enemy, health, entryKind, _) = _freeHostEnemies[chosenHost];
+                    match = new EnemyBinding
+                    {
+                        Wave = 0,
+                        HostIndex = chosenHost,
+                        GuestIndex = guestIndex,
+                        Name = entryKind,
+                        HostEnemy = enemy,
+                        HostHealth = health,
+                        HostAnimator = GetEnemyAnimator(enemy, entryKind)
+                    };
+                    _enemyBindings.Add(chosenHost, match);
+                    Plugin.Log.LogInfo($"[COOP ENEMY] Bound scene={activeScene} host={chosenHost} guest={guestIndex} type={entryKind}");
                 }
             }
             if (match != null)
                 SendPeer(CoopMessage.EnemyBind, true, w =>
                 {
-                    w.Write(_sessionScene); w.Write(wave); w.Write(match.HostIndex); w.Write(match.GuestIndex); w.Write(match.Name);
+                    w.Write(activeScene); w.Write(0); w.Write(match.HostIndex); w.Write(match.GuestIndex); w.Write(match.Name);
                 });
         }
     }
 
     private void BindGuestEnemy(BinaryReader reader)
     {
+        string activeScene = ActiveEnemyScene();
         int wave = reader.ReadInt32();
         int hostIndex = reader.ReadInt32();
         int guestIndex = reader.ReadInt32();
         string name = reader.ReadString();
-        var manager = _bloodstormManager;
-        var points = manager?.spawnPoints;
-        if (points == null || wave != manager.CurrentWave || hostIndex < 0 || hostIndex >= points.Length
-            || guestIndex < 0 || guestIndex >= points.Length || !IsSupportedEnemy(name)
+        if (activeScene == null || wave != ActiveEnemyWave() || !IsSupportedEnemy(name)
             || _enemyBindings.ContainsKey(hostIndex) || _guestEnemyToHost.ContainsKey(guestIndex)) return;
-        var point = points[guestIndex];
-        var enemy = point?.SpawnedEnemy;
-        var health = point?.SpawnedEnemyHealth;
-        if (enemy == null || health == null || enemy.name != name || !point.IsEnemyAlive || !CanControlEnemy(enemy, name)) return;
-        PauseEnemyAI(enemy, name, true);
-        health.BlockDamage();
-        var binding = new EnemyBinding { Wave = wave, HostIndex = hostIndex, GuestIndex = guestIndex,
-            Name = name, GuestEnemy = enemy, GuestHealth = health, GuestAnimator = GetEnemyAnimator(enemy, name) };
-        _enemyBindings.Add(hostIndex, binding);
-        _guestEnemyToHost.Add(guestIndex, hostIndex);
-        var animation = name == "Corpse (Clone)" ? (Component)enemy.GetComponentInChildren<CorpseAnimation>()
-            : name == "Infantryman (Clone)" ? enemy.GetComponentInChildren<InfantrymanAnimation>() : null;
-        if (animation != null)
+        EnsureEnemySyncScene(activeScene);
+        if (_bloodstormManager != null)
         {
-            if (name == "Corpse (Clone)") enemy.GetComponentInChildren<CorpseAnimation>().enabled = true;
-            else enemy.GetComponentInChildren<InfantrymanAnimation>().enabled = true;
-            _guestAnimationBindings[animation.Pointer] = binding;
+            var points = _bloodstormManager.spawnPoints;
+            if (points == null || hostIndex < 0 || hostIndex >= points.Length || guestIndex < 0 || guestIndex >= points.Length) return;
+            var point = points[guestIndex];
+            var enemy = point?.SpawnedEnemy;
+            var health = point?.SpawnedEnemyHealth;
+            if (enemy == null || health == null || enemy.name != name || !point.IsEnemyAlive || !CanControlEnemy(enemy, name)) return;
+            AttachGuestEnemyBinding(wave, hostIndex, guestIndex, name, enemy, health);
+            return;
         }
-        if (binding.GuestAnimator != null) binding.GuestAnimator.enabled = true;
-        Plugin.Log.LogInfo($"[COOP ENEMY] Following wave={wave} host={hostIndex} local={guestIndex} type={name}");
+        if (!_freeGuestEnemies.TryGetValue(guestIndex, out var entry)) return;
+        if (entry.Enemy == null || entry.Health == null || !entry.Enemy.activeInHierarchy
+            || entry.Health.CurrentHealth <= 0 || NormalizeEnemyKind(entry.Kind) != NormalizeEnemyKind(name)) return;
+        AttachGuestEnemyBinding(0, hostIndex, guestIndex, entry.Kind, entry.Enemy, entry.Health);
     }
 
     private static void ReadEnemyAnimation(EnemyBinding binding, out float speed, out bool flag, out string state)
@@ -2049,12 +2512,13 @@ public class CoopManager : MonoBehaviour
         if (binding.HostAnimator == null) return;
         try { state = binding.HostAnimator.GetCurrentStateName(0) ?? ""; }
         catch { state = ""; }
-        if (binding.Name == "Corpse (Clone)")
+        string kind = NormalizeEnemyKind(binding.Name);
+        if (kind == "Corpse")
         {
             speed = binding.HostAnimator.GetFloat(CorpseAnimation.VelocityHash);
             flag = binding.HostAnimator.GetBool(CorpseAnimation.IsAgressionHash);
         }
-        else if (binding.Name == "Infantryman (Clone)")
+        else if (kind == "Infantryman")
         {
             speed = binding.HostAnimator.GetFloat(InfantrymanAnimation.VelocityHash);
             flag = binding.HostAnimator.GetBool(InfantrymanAnimation.IsShootsHash);
@@ -2066,12 +2530,13 @@ public class CoopManager : MonoBehaviour
         if (binding.GuestAnimator == null || binding.AnimationFailed) return;
         try
         {
-            if (binding.Name == "Corpse (Clone)")
+            string kind = NormalizeEnemyKind(binding.Name);
+            if (kind == "Corpse")
             {
                 binding.GuestAnimator.SetFloat(CorpseAnimation.VelocityHash, binding.AnimationSpeed);
                 binding.GuestAnimator.SetBool(CorpseAnimation.IsAgressionHash, binding.AnimationFlag);
             }
-            else if (binding.Name == "Infantryman (Clone)")
+            else if (kind == "Infantryman")
             {
                 binding.GuestAnimator.SetFloat(InfantrymanAnimation.VelocityHash, binding.AnimationSpeed);
                 binding.GuestAnimator.SetBool(InfantrymanAnimation.IsShootsHash, binding.AnimationFlag);
@@ -2118,8 +2583,9 @@ public class CoopManager : MonoBehaviour
 
     public void OnHostProjectileLaunched(BaseProjectTile projectile)
     {
-        if (!IsHost || !_peerReady || _sessionScene == null || _bloodstormManager == null
-            || projectile == null) return;
+        string activeScene = ActiveEnemyScene();
+        if (!IsHost || !_peerReady || activeScene == null || projectile == null) return;
+        int currentWave = ActiveEnemyWave();
         if (projectile._attacker != null
             && projectile._attacker.GetComponentInParent<PlayerController>() != null) return;
         _preparedProjectiles.TryGetValue(projectile.Pointer, out var prepared);
@@ -2131,13 +2597,10 @@ public class CoopManager : MonoBehaviour
                 Plugin.Log.LogWarning($"[COOP PROJECTILE] Launch without pool: {projectile.name}");
             return;
         }
-        var points = _bloodstormManager.spawnPoints;
-        if (points == null) return;
         foreach (var binding in _enemyBindings.Values)
         {
-            if (binding.Dead || binding.Wave != _bloodstormManager.CurrentWave || binding.HostIndex >= points.Length) continue;
-            var enemy = points[binding.HostIndex]?.SpawnedEnemy;
-            if (enemy == null) continue;
+            if (binding.Dead || binding.Wave != currentWave) continue;
+            if (!TryGetHostEnemy(binding, out var enemy, out _, out _)) continue;
             var attacker = projectile._attacker;
             bool attackerMatches = attacker != null && attacker.transform.IsChildOf(enemy.transform);
             var shooters = GetEnemyProjectileShooters(enemy);
@@ -2174,7 +2637,7 @@ public class CoopManager : MonoBehaviour
                 bool targetGuest = binding.TargetGuest;
                 bool sent = SendPeer(CoopMessage.EnemyProjectileSpawn, true, w =>
                 {
-                    w.Write(_sessionScene); w.Write(wave); w.Write(hostIndex);
+                    w.Write(activeScene); w.Write(wave); w.Write(hostIndex);
                     w.Write(componentSlot); w.Write(prefabIndex); w.Write(targetGuest);
                     w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
                     w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
@@ -2201,7 +2664,7 @@ public class CoopManager : MonoBehaviour
         float force = reader.ReadSingle();
         bool homing = reader.ReadBoolean();
         float turnSpeed = reader.ReadSingle(), acceleration = reader.ReadSingle();
-        if (_bloodstormManager == null || wave != _bloodstormManager.CurrentWave
+        if (ActiveEnemyScene() == null || wave != ActiveEnemyWave()
             || !_enemyBindings.TryGetValue(hostIndex, out var binding) || binding.Dead || binding.GuestEnemy == null
             || slot < 0 || slot > 32 || prefabIndex < 0 || prefabIndex > 32
             || !float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)
@@ -2302,14 +2765,13 @@ public class CoopManager : MonoBehaviour
 
     public void OnHostRaycast(RaycastShoot shooter)
     {
-        if (!IsHost || !_peerReady || _sessionScene == null || _bloodstormManager == null || shooter == null) return;
-        var points = _bloodstormManager.spawnPoints;
-        if (points == null) return;
+        string activeScene = ActiveEnemyScene();
+        if (!IsHost || !_peerReady || activeScene == null || shooter == null) return;
+        int currentWave = ActiveEnemyWave();
         foreach (var binding in _enemyBindings.Values)
         {
-            if (binding.Dead || binding.Wave != _bloodstormManager.CurrentWave || binding.HostIndex >= points.Length) continue;
-            var enemy = points[binding.HostIndex]?.SpawnedEnemy;
-            if (enemy == null) continue;
+            if (binding.Dead || binding.Wave != currentWave) continue;
+            if (!TryGetHostEnemy(binding, out var enemy, out _, out _)) continue;
             var shooters = GetEnemyRaycastShooters(enemy);
             for (int slot = 0; slot < shooters.Count; slot++)
             {
@@ -2321,7 +2783,7 @@ public class CoopManager : MonoBehaviour
                 int componentSlot = slot;
                 SendPeer(CoopMessage.EnemyProjectile, true, w =>
                 {
-                    w.Write(_sessionScene); w.Write(binding.Wave); w.Write(binding.HostIndex);
+                    w.Write(activeScene); w.Write(binding.Wave); w.Write(binding.HostIndex);
                     w.Write(componentSlot); w.Write((byte)3); w.Write(binding.TargetGuest);
                     w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
                     w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
@@ -2337,14 +2799,12 @@ public class CoopManager : MonoBehaviour
 
     public void OnHostMeleeStateEntered(Component owner)
     {
-        if (!IsHost || !_peerReady || owner == null || _bloodstormManager == null) return;
-        var points = _bloodstormManager.spawnPoints;
-        if (points == null) return;
+        if (!IsHost || !_peerReady || owner == null || ActiveEnemyScene() == null) return;
+        int currentWave = ActiveEnemyWave();
         foreach (var binding in _enemyBindings.Values)
         {
-            if (binding.Dead || binding.Wave != _bloodstormManager.CurrentWave || binding.HostIndex >= points.Length) continue;
-            var enemy = points[binding.HostIndex]?.SpawnedEnemy;
-            if (enemy != null && owner.transform.IsChildOf(enemy.transform))
+            if (binding.Dead || binding.Wave != currentWave) continue;
+            if (TryGetHostEnemy(binding, out var enemy, out _, out _) && owner.transform.IsChildOf(enemy.transform))
             {
                 binding.MeleeSwingGeneration++;
                 return;
@@ -2354,14 +2814,13 @@ public class CoopManager : MonoBehaviour
 
     public void OnHostAreaAttack(AreaRaycastShoot shooter)
     {
-        if (!IsHost || !_peerReady || _sessionScene == null || _bloodstormManager == null || shooter == null) return;
-        var points = _bloodstormManager.spawnPoints;
-        if (points == null) return;
+        string activeScene = ActiveEnemyScene();
+        if (!IsHost || !_peerReady || activeScene == null || shooter == null) return;
+        int currentWave = ActiveEnemyWave();
         foreach (var binding in _enemyBindings.Values)
         {
-            if (binding.Dead || binding.Wave != _bloodstormManager.CurrentWave || binding.HostIndex >= points.Length) continue;
-            var enemy = points[binding.HostIndex]?.SpawnedEnemy;
-            if (enemy == null) continue;
+            if (binding.Dead || binding.Wave != currentWave) continue;
+            if (!TryGetHostEnemy(binding, out var enemy, out _, out _)) continue;
             var shooters = enemy.GetComponentsInChildren<AreaRaycastShoot>();
             for (int slot = 0; slot < shooters.Length; slot++)
             {
@@ -2392,7 +2851,7 @@ public class CoopManager : MonoBehaviour
                         int wave = binding.Wave, hostIndex = binding.HostIndex;
                         bool sent = SendPeer(CoopMessage.EnemyPlayerDamage, true, w =>
                         {
-                            w.Write(_sessionScene); w.Write(wave); w.Write(hostIndex); w.Write(damage);
+                            w.Write(activeScene); w.Write(wave); w.Write(hostIndex); w.Write(damage);
                         });
                         if (!sent) return;
                         binding.MeleeLastHitAt = now;
@@ -2417,7 +2876,7 @@ public class CoopManager : MonoBehaviour
         Quaternion rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         if (kind < 1 || kind > 8 || slot < 0 || slot > 32
             || !float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)
-            || _bloodstormManager == null || wave != _bloodstormManager.CurrentWave
+            || ActiveEnemyScene() == null || wave != ActiveEnemyWave()
             || !_enemyBindings.TryGetValue(hostIndex, out var binding) || binding.Dead || binding.GuestEnemy == null) return;
         var projectiles = kind == 3 || kind == 8 ? null : binding.GuestEnemy.GetComponentsInChildren<ProjectileShoot>();
         var raycasts = kind == 3 ? GetEnemyRaycastShooters(binding.GuestEnemy) : null;
@@ -2465,7 +2924,7 @@ public class CoopManager : MonoBehaviour
     private void ApplyHostEnemyDamage(BinaryReader reader)
     {
         int wave = reader.ReadInt32(), hostIndex = reader.ReadInt32(), damage = reader.ReadInt32();
-        if (_bloodstormManager == null || wave != _bloodstormManager.CurrentWave
+        if (ActiveEnemyScene() == null || wave != ActiveEnemyWave()
             || damage <= 0 || damage > 10000 || _localHealth == null || _localHealth.IsDead
             || !_enemyBindings.TryGetValue(hostIndex, out var binding) || binding.Dead) return;
         int before = _localHealth.CurrentHealth;
@@ -2496,11 +2955,11 @@ public class CoopManager : MonoBehaviour
 
     private void UpdateEnemyTargets()
     {
-        if (!IsHost || !_peerReady || _sessionScene == null || _localPlayer == null
+        string activeScene = ActiveEnemyScene();
+        if (!IsHost || !_peerReady || activeScene == null || _localPlayer == null
             || !_hasRemotePosition || Time.realtimeSinceStartup - _remotePositionTime > 0.5f
-            || _bloodstormManager == null || _partnerDead) return;
-        var points = _bloodstormManager.spawnPoints;
-        if (points == null) return;
+            || _partnerDead) return;
+        int currentWave = ActiveEnemyWave();
         Transform host = _localPlayer.transform;
         if (_guestTargetProxy == null && _localHealth != null)
         {
@@ -2532,9 +2991,8 @@ public class CoopManager : MonoBehaviour
         _enemyTargetTimer = 0f;
         foreach (var binding in _enemyBindings.Values)
         {
-            if (binding.Dead || binding.Wave != _bloodstormManager.CurrentWave || binding.HostIndex >= points.Length) continue;
-            var enemy = points[binding.HostIndex]?.SpawnedEnemy;
-            if (enemy == null) continue;
+            if (binding.Dead || binding.Wave != currentWave) continue;
+            if (!TryGetHostEnemy(binding, out var enemy, out _, out _)) continue;
             try
             {
                 var corpse = enemy.GetComponentInChildren<Corpse>();
@@ -2608,8 +3066,14 @@ public class CoopManager : MonoBehaviour
 
     private void SendBoundEnemyState()
     {
-        var manager = _bloodstormManager;
-        if (!_peerReady || !_localSceneLoaded || _sessionScene == null || manager == null || manager.CurrentWave < 1) return;
+        string activeScene = ActiveEnemyScene();
+        if (!_peerReady || activeScene == null)
+        {
+            if (_enemySyncScene != null && _bloodstormManager == null) EnsureEnemySyncScene(null);
+            return;
+        }
+        if (_bloodstormManager != null && (!_localSceneLoaded || _bloodstormManager.CurrentWave < 1)) return;
+        EnsureEnemySyncScene(activeScene);
         if (!IsHost)
         {
             _enemyCandidateTimer += Time.unscaledDeltaTime;
@@ -2623,8 +3087,7 @@ public class CoopManager : MonoBehaviour
         _enemyStateTimer = 0f;
         bool reliable = _enemyReliableTimer >= 0.5f;
         if (reliable) _enemyReliableTimer = 0f;
-        var points = manager.spawnPoints;
-        if (points == null) return;
+        int currentWave = ActiveEnemyWave();
         var bindings = new List<EnemyBinding>(_enemyBindings.Values);
         for (int offset = 0; offset < bindings.Count; offset += 16)
         {
@@ -2632,14 +3095,11 @@ public class CoopManager : MonoBehaviour
             int count = Math.Min(16, bindings.Count - start);
             SendPeer(CoopMessage.EnemyState, reliable, w =>
             {
-                w.Write(_sessionScene); w.Write(manager.CurrentWave); w.Write((byte)count);
+                w.Write(activeScene); w.Write(currentWave); w.Write((byte)count);
                 for (int i = start; i < start + count; i++)
                 {
                     var binding = bindings[i];
-                    var point = binding.HostIndex < points.Length ? points[binding.HostIndex] : null;
-                    var enemy = point?.SpawnedEnemy;
-                    var health = point?.SpawnedEnemyHealth;
-                    bool alive = enemy != null && health != null && point.IsEnemyAlive && health.CurrentHealth > 0;
+                    TryGetHostEnemy(binding, out var enemy, out var health, out bool alive);
                     Vector3 pos = alive ? enemy.transform.position : Vector3.zero;
                     float yaw = alive ? enemy.transform.eulerAngles.y : 0f;
                     int hp = alive ? health.CurrentHealth : 0;
@@ -2688,7 +3148,7 @@ public class CoopManager : MonoBehaviour
     {
         int wave = reader.ReadInt32();
         int count = reader.ReadByte();
-        if (count > 16 || _bloodstormManager == null || wave != _bloodstormManager.CurrentWave) return;
+        if (count > 16 || ActiveEnemyScene() == null || wave != ActiveEnemyWave()) return;
         for (int i = 0; i < count; i++)
         {
             int hostIndex = reader.ReadInt32();
@@ -2738,6 +3198,12 @@ public class CoopManager : MonoBehaviour
         _enemyBindings.Clear();
         _guestAnimationBindings.Clear();
         _guestEnemyToHost.Clear();
+        _freeHostEnemies.Clear();
+        _freeHostEnemyIds.Clear();
+        _freeGuestEnemies.Clear();
+        _freeGuestEnemyIds.Clear();
+        _nextFreeHostEnemyId = 0;
+        _nextFreeGuestEnemyId = 0;
         _lastEnemyStateSequence = 0;
     }
 
@@ -2908,8 +3374,36 @@ public class CoopManager : MonoBehaviour
             writer.Write(yaw); writer.Write(pitch);
             writer.Write(_localPlayer.IsSit); writer.Write(_localPlayer.IsRunning);
             writer.Write(_localPlayer.IsGrounded);
-            writer.Write(_localFlashlight != null && _localFlashlight.IsOn);
+            writer.Write(IsLocalFlashlightOn());
         });
+    }
+
+    private PlayerFlashlight ResolveLocalFlashlight()
+    {
+        if (_localFlashlight != null) return _localFlashlight;
+        if (_localPlayer == null || Time.realtimeSinceStartup < _flashlightSearchAt) return null;
+        _flashlightSearchAt = Time.realtimeSinceStartup + 2f;
+        // The flashlight can sit on an inactive camera/hands object, or outside the PlayerController hierarchy.
+        _localFlashlight = _localPlayer.GetComponentInChildren<PlayerFlashlight>(true)
+            ?? UnityEngine.Object.FindObjectOfType<PlayerFlashlight>();
+        if (_localFlashlight != null)
+        {
+            Plugin.Log.LogInfo($"[COOP LIGHT] Local flashlight found: {_localFlashlight.gameObject.name}");
+            _remoteVisual?.ConfigureFlashlight(_localFlashlight);
+        }
+        return _localFlashlight;
+    }
+
+    private bool IsLocalFlashlightOn()
+    {
+        var flashlight = ResolveLocalFlashlight();
+        if (flashlight == null) return false;
+        try { return flashlight.IsOn || flashlight._isOn; }
+        catch
+        {
+            var light = flashlight.spotLight;
+            return light != null && light.enabled && light.intensity > 0.01f && light.gameObject.activeInHierarchy;
+        }
     }
 
     private void SendLocalPlayerState()
@@ -2939,13 +3433,15 @@ public class CoopManager : MonoBehaviour
     public void OnGuestActualEnemyHit(Health health, int damage, GameObject damagedBy,
         Vector3 hitPoint, Vector3 hitNormal, bool hasHitData)
     {
-        if (IsHost || !_peerReady || _sessionScene == null || _bloodstormManager == null
+        string activeScene = ActiveEnemyScene();
+        if (IsHost || !_peerReady || activeScene == null
             || _localPlayer == null || health == null || damage <= 0 || damage > 10000) return;
+        int currentWave = ActiveEnemyWave();
         EnemyBinding match = null;
         foreach (var binding in _enemyBindings.Values)
         {
             if (binding.GuestHealth != null && binding.GuestHealth.Pointer == health.Pointer
-                && binding.Wave == _bloodstormManager.CurrentWave && !binding.Dead && !binding.DamageUnblocked)
+                && binding.Wave == currentWave && !binding.Dead && !binding.DamageUnblocked)
             { match = binding; break; }
         }
         if (match == null) return;
@@ -2960,7 +3456,7 @@ public class CoopManager : MonoBehaviour
         int wave = match.Wave, hostIndex = match.HostIndex, guestIndex = match.GuestIndex;
         SendPeer(CoopMessage.EnemyHit, true, w =>
         {
-            w.Write(_sessionScene); w.Write(wave); w.Write(hostIndex); w.Write(guestIndex); w.Write(damage);
+            w.Write(activeScene); w.Write(wave); w.Write(hostIndex); w.Write(guestIndex); w.Write(damage);
             w.Write(hasHitData);
             w.Write(hitPoint.x); w.Write(hitPoint.y); w.Write(hitPoint.z);
             w.Write(hitNormal.x); w.Write(hitNormal.y); w.Write(hitNormal.z);
@@ -2976,15 +3472,12 @@ public class CoopManager : MonoBehaviour
         bool hasHitData = reader.ReadBoolean();
         Vector3 hitPoint = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         Vector3 hitNormal = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-        if (_bloodstormManager == null || wave != _bloodstormManager.CurrentWave
+        if (ActiveEnemyScene() == null || wave != ActiveEnemyWave()
             || damage <= 0 || damage > 10000 || !float.IsFinite(hitPoint.x) || !float.IsFinite(hitPoint.y)
             || !float.IsFinite(hitPoint.z) || !_enemyBindings.TryGetValue(hostIndex, out var binding)
             || binding.GuestIndex != guestIndex || binding.Dead) return;
-        var points = _bloodstormManager.spawnPoints;
-        if (points == null || hostIndex < 0 || hostIndex >= points.Length) return;
-        var point = points[hostIndex];
-        var health = point?.SpawnedEnemyHealth;
-        if (health == null || point.SpawnedEnemy?.name != binding.Name || health.CurrentHealth <= 0) return;
+        if (!TryGetHostEnemy(binding, out var enemy, out var health, out bool alive) || !alive) return;
+        if (_bloodstormManager != null && enemy.name != binding.Name) return;
         int before = health.CurrentHealth;
         if (hasHitData) health.Damage(damage, _localPlayer?.gameObject, hitPoint, hitNormal);
         else health.Damage(damage, _localPlayer?.gameObject);
@@ -3387,7 +3880,7 @@ public class CoopManager : MonoBehaviour
         clone.transform.position = GetGroundedPosition();
         clone.transform.rotation = Quaternion.Euler(0f, _localPlayer.transform.eulerAngles.y, 0f);
 
-        _remoteVisual = new RemotePlayerVisual(clone, _localFlashlight != null ? _localFlashlight.spotLight : null);
+        _remoteVisual = new RemotePlayerVisual(clone, ResolveLocalFlashlight());
         Plugin.Log.LogInfo($"[COOP] Текстуровану Емілію заспавнено у сцені {SceneManager.GetActiveScene().name}!");
     }
 
@@ -3428,6 +3921,8 @@ public class RemotePlayerVisual
     private float _walkCycle;
     private Vector3 _meshOffsetLocal;
     private Light _flashlight;
+    private bool _flashlightOn;
+    private float _flashlightIntensity = 3f;
 
     private Transform _rootBone;
     private Transform _spine01;
@@ -3453,7 +3948,7 @@ public class RemotePlayerVisual
     private Quaternion _baseLegLRot;
     private Quaternion _baseLegRRot;
 
-    public RemotePlayerVisual(GameObject root, Light sourceFlashlight)
+    public RemotePlayerVisual(GameObject root, PlayerFlashlight sourceFlashlight)
     {
         Root = root;
         _targetPos = root.transform.position;
@@ -3467,11 +3962,40 @@ public class RemotePlayerVisual
         flashlightObject.transform.localPosition = new Vector3(0f, 1.5f, 0f);
         _flashlight = flashlightObject.AddComponent<Light>();
         _flashlight.type = LightType.Spot;
-        _flashlight.range = sourceFlashlight != null ? sourceFlashlight.range : 18f;
-        _flashlight.spotAngle = sourceFlashlight != null ? sourceFlashlight.spotAngle : 60f;
-        _flashlight.intensity = sourceFlashlight != null ? sourceFlashlight.intensity : 2f;
-        _flashlight.color = sourceFlashlight != null ? sourceFlashlight.color : Color.white;
+        _flashlight.range = 25f;
+        _flashlight.spotAngle = 60f;
+        _flashlight.color = Color.white;
+        _flashlight.shadows = LightShadows.None;
+        _flashlight.renderMode = LightRenderMode.ForcePixel;
+        _flashlight.intensity = 0f;
         _flashlight.enabled = false;
+        ConfigureFlashlight(sourceFlashlight);
+    }
+
+    // Copies the look of the local flashlight. Uses the configured base intensity, because the
+    // live spotLight intensity is faded to 0 while the local flashlight is switched off.
+    public void ConfigureFlashlight(PlayerFlashlight source)
+    {
+        if (_flashlight == null || source == null) return;
+        try
+        {
+            var light = source.spotLight;
+            float baseIntensity = 0f;
+            try { baseIntensity = source._baseIntensity; } catch { }
+            if (light != null)
+            {
+                _flashlight.range = light.range > 0f ? light.range : _flashlight.range;
+                _flashlight.spotAngle = light.spotAngle > 0f ? light.spotAngle : _flashlight.spotAngle;
+                _flashlight.innerSpotAngle = light.innerSpotAngle;
+                _flashlight.color = light.color;
+                _flashlight.cookie = light.cookie;
+                _flashlight.cullingMask = light.cullingMask;
+                if (baseIntensity <= 0.01f) baseIntensity = light.intensity;
+            }
+            _flashlightIntensity = baseIntensity > 0.01f ? baseIntensity : _flashlightIntensity;
+            Plugin.Log.LogInfo($"[COOP LIGHT] Partner flashlight configured: intensity={_flashlightIntensity:0.##}, range={_flashlight.range:0.#}, angle={_flashlight.spotAngle:0.#}");
+        }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP LIGHT] Configure: {ex.Message}"); }
     }
 
     private void CalibrateBodyPivot(Transform root)
@@ -3544,7 +4068,7 @@ public class RemotePlayerVisual
         _isSit = isSit;
         _isRun = isRun;
         _isGrounded = grounded;
-        if (_flashlight != null) _flashlight.enabled = flashlightOn;
+        _flashlightOn = flashlightOn;
     }
 
     public void PlayShot() => _shotPulse = 0.18f;
@@ -3560,7 +4084,15 @@ public class RemotePlayerVisual
             ? targetRootPos : Vector3.Lerp(Root.transform.position, targetRootPos, blend);
         Root.transform.rotation = Quaternion.Slerp(Root.transform.rotation, targetRot, blend);
         if (_flashlight != null)
-            _flashlight.transform.rotation = Quaternion.Euler(_targetPitch, _targetYaw, 0f);
+        {
+            Quaternion aim = Quaternion.Euler(_targetPitch, _targetYaw, 0f);
+            Vector3 eye = _headBone != null ? _headBone.position : Root.transform.position + Vector3.up * 1.5f;
+            // Slightly in front of the face, so the model never blocks or self-lights the cone.
+            _flashlight.transform.SetPositionAndRotation(eye + aim * new Vector3(0.12f, -0.05f, 0.3f), aim);
+            float target = _flashlightOn ? _flashlightIntensity : 0f;
+            _flashlight.intensity = Mathf.MoveTowards(_flashlight.intensity, target, _flashlightIntensity * dt / 0.15f);
+            _flashlight.enabled = _flashlight.intensity > 0.001f;
+        }
 
         Vector3 visualPos = Root.transform.position + Root.transform.rotation * _meshOffsetLocal;
         float speed = Vector3.Distance(visualPos, _lastPos) / dt;

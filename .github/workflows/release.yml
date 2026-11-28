@@ -1,0 +1,75 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.16.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Prepare BepInEx & Interop dependencies
+        env:
+          BEPINEX_DEPS_URL: ${{ secrets.BEPINEX_DEPS_URL }}
+          BEPINEX_DEPS_ZIP_B64: ${{ secrets.BEPINEX_DEPS_ZIP_B64 }}
+        run: |
+          mkdir -p /tmp/daisen_deps
+          if [ -d "libs/BepInEx/core" ] && [ -d "libs/BepInEx/interop" ]; then
+            cp -r libs/BepInEx /tmp/daisen_deps/
+          elif [ -n "$BEPINEX_DEPS_URL" ]; then
+            curl -fsSL "$BEPINEX_DEPS_URL" -o /tmp/deps.zip
+            unzip -q /tmp/deps.zip -d /tmp/daisen_deps
+          elif [ -n "$BEPINEX_DEPS_ZIP_B64" ]; then
+            echo "$BEPINEX_DEPS_ZIP_B64" | base64 -d > /tmp/deps.zip
+            unzip -q /tmp/deps.zip -d /tmp/daisen_deps
+          else
+            echo "::error::Missing BepInEx/interop dependencies. Set repository secret BEPINEX_DEPS_URL or BEPINEX_DEPS_ZIP_B64."
+            exit 1
+          fi
+
+          if [ ! -d "/tmp/daisen_deps/BepInEx/core" ] || [ ! -d "/tmp/daisen_deps/BepInEx/interop" ]; then
+            echo "::error::Extracted archive must contain BepInEx/core/ and BepInEx/interop/."
+            exit 1
+          fi
+
+      - name: Build DaiCoop (Release)
+        run: |
+          dotnet build src/DaiCoop/DaiCoop.csproj -c Release -p:GameDir=/tmp/daisen_deps/
+
+      - name: Package release artifacts
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p dist/package/BepInEx/plugins
+          cp src/DaiCoop/bin/Release/net8.0/DaiCoop.dll dist/DaiCoop.dll
+          cp src/DaiCoop/bin/Release/net8.0/DaiCoop.dll dist/package/BepInEx/plugins/DaiCoop.dll
+          cp README.md LICENSE dist/package/
+          (cd dist/package && zip -qr "../DaiCoop-${RELEASE_TAG}.zip" BepInEx README.md LICENSE)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: DaiCoop ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/DaiCoop.dll
+            dist/DaiCoop-*.zip
