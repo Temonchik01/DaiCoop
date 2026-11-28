@@ -1,0 +1,33 @@
+name: "Feature / Sync Request"
+description: "Request synchronization for a new object, enemy, mechanic, or enhancement"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: mode
+    attributes:
+      label: "Game Mode / Subsystem"
+      options:
+        - "BloodstormHUB (Office / CarletOS / Maria)"
+        - "Bloodstorm Arena"
+        - "Training Sphere"
+        - "Sandbox"
+        - "Player / Visuals / Weapons"
+        - "UI / Lobby / Networking"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "What should be synced or added?"
+      description: "Specify the object, enemy, or mechanic name and how it should behave for Host and Guest"
+      placeholder: "Example: synchronize ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: "Additional Context (screenshots / video / details)"
+      placeholder: "Optional"

@@ -1,0 +1,85 @@
+name: "Bug Report"
+description: "Report a bug, desync, freeze, or co-op error"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! To help us reproduce and fix the issue quickly, please fill out the fields below and **attach `BepInEx/LogOutput.log` from both players (Host and Guest)**.
+
+  - type: input
+    id: version
+    attributes:
+      label: "DaiCoop Version"
+      description: "Shown in the in-game HUD (F10) or on the Releases page"
+      placeholder: "v0.17.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: "Game Mode / Scene"
+      options:
+        - "BloodstormHUB (Office / CarletOS / Maria)"
+        - "Bloodstorm Arena (Waves / Enemies / Events)"
+        - "Training Sphere"
+        - "Sandbox (Spawn Menu / MoveTool / Enemies)"
+        - "Lobby / P2P Connection (F1/F2/F5)"
+        - "Player / Visuals / Flashlight / Weapons"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: role
+    attributes:
+      label: "Who experienced the issue?"
+      options:
+        - "Guest only"
+        - "Host only"
+        - "Both players"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to Reproduce"
+      description: "Describe the exact sequence of actions that triggers the bug"
+      placeholder: |
+        1. Host creates a lobby (F1), Guest joins (F2/F5)
+        2. Load into scene ...
+        3. Perform action ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: "Actual vs Expected Behavior"
+      placeholder: |
+        **Actual:** ...
+        **Expected:** ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "BepInEx Logs (Host & Guest)"
+      description: |
+        Drag and drop `BepInEx/LogOutput.log` from **both Host and Guest** right after reproducing the issue (before restarting the game).
+        - Windows: `<Daisen>/BepInEx/LogOutput.log`
+        - Linux / Steam Deck: `~/.local/share/Steam/steamapps/common/Daisen/BepInEx/LogOutput.log`
+      placeholder: "Drop LogOutput.log files here (or paste relevant [COOP ...] / [Error ...] lines)"
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Pre-submission Checklist"
+      options:
+        - label: "Both players are running the exact same latest version of DaiCoop"
+          required: true
+        - label: "I checked that a similar issue is not already open"
+          required: false

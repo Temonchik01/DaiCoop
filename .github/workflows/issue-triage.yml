@@ -1,0 +1,75 @@
+name: Issue Triage
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Auto-label and check logs
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const body = issue.body || "";
+            const existingLabels = new Set((issue.labels || []).map(l => l.name));
+            const labelsToAdd = new Set();
+
+            const areaMap = [
+              [/BloodstormHUB/i, "area: hub"],
+              [/Bloodstorm Arena/i, "area: bloodstorm"],
+              [/Training Sphere/i, "area: training"],
+              [/Sandbox/i, "area: sandbox"],
+              [/Lobby \/ P2P|Networking/i, "area: networking"],
+              [/Player \/ Visuals/i, "area: player"]
+            ];
+            for (const [regex, label] of areaMap) {
+              if (regex.test(body) && !existingLabels.has(label)) labelsToAdd.add(label);
+            }
+
+            if (/Guest only/i.test(body) && !existingLabels.has("role: guest")) labelsToAdd.add("role: guest");
+            if (/Host only/i.test(body) && !existingLabels.has("role: host")) labelsToAdd.add("role: host");
+
+            const isBug = existingLabels.has("bug") || issue.title.toLowerCase().startsWith("[bug]");
+            if (isBug) {
+              const hasLogs = /LogOutput|\.log|\.txt|\[COOP|\[Error|\[Warning|user-attachments\/files/i.test(body);
+              if (hasLogs) {
+                if (existingLabels.has("needs-logs")) {
+                  await github.rest.issues.removeLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: issue.number,
+                    name: "needs-logs"
+                  }).catch(() => {});
+                }
+                if (!existingLabels.has("ready-for-triage")) labelsToAdd.add("ready-for-triage");
+              } else {
+                if (!existingLabels.has("needs-logs")) labelsToAdd.add("needs-logs");
+                if (context.payload.action === "opened") {
+                  await github.rest.issues.createComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: issue.number,
+                    body: [
+                      "Thanks for the bug report! To help us diagnose the issue quickly, please attach **`BepInEx/LogOutput.log`** from **both Host and Guest** (captured right after reproducing the bug, before restarting the game).",
+                      "",
+                      "Once you edit the issue description to include the logs, the `needs-logs` label will be removed automatically."
+                    ].join("\n")
+                  });
+                }
+              }
+            }
+
+            if (labelsToAdd.size > 0) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                labels: Array.from(labelsToAdd)
+              });
+            }
