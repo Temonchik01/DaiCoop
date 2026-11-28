@@ -2173,13 +2173,7 @@ public class CoopManager : MonoBehaviour
             case "ArcDronePatamorph": enemy.GetComponentInChildren<ArcDronePatamorph>()?.SetAIPaused(pause); break;
             case "HumanMannequin":
                 var mannequin = enemy.GetComponentInChildren<HumanMannequin>();
-                if (mannequin != null)
-                {
-                    mannequin.enabled = !pause;
-                    if (mannequin._configLifecycle != null) mannequin._configLifecycle.enabled = !pause;
-                    if (mannequin._sensor != null) mannequin._sensor.enabled = !pause;
-                    if (mannequin._hide != null) mannequin._hide.enabled = !pause;
-                }
+                if (mannequin != null) mannequin.enabled = !pause;
                 var nav = enemy.GetComponentInChildren<PhysicalNavAgent>();
                 if (nav != null)
                 {
