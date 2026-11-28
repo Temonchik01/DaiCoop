@@ -1,5 +1,6 @@
 using System;
 using DaiCoop.Core;
+using Daisen.Services;
 using Daisen.ToolPanel.SpawnMenu.Data;
 using Daisen.ToolPanel.SpawnMenu.UI;
 using HarmonyLib;
@@ -16,5 +17,16 @@ public static class CoopSandboxSpawnPatch
     {
         try { CoopManager.Instance?.SandboxSpawn.OnSandboxItemSpawned(__instance, __state); }
         catch (Exception ex) { Plugin.Log.LogWarning($"[COOP SANDBOX] Spawn sync: {ex.Message}"); }
+    }
+}
+
+[HarmonyPatch(typeof(BaseInteractDetect), nameof(BaseInteractDetect.OnInteract))]
+public static class CoopDroppedItemPickupPatch
+{
+    public static void Postfix(BaseInteractDetect __instance, bool __runOriginal)
+    {
+        if (!__runOriginal || __instance == null || !__instance.HasInteractedOnce) return;
+        try { CoopManager.Instance?.SandboxSpawn.OnItemPickedUp(__instance); }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP SANDBOX] Pickup sync: {ex.Message}"); }
     }
 }
