@@ -1,4 +1,5 @@
 using System;
+using DaiCoop.Assets;
 using Daisen.Player;
 using UnityEngine;
 
@@ -13,6 +14,7 @@ public sealed class RemotePlayerVisual
     private bool _isSit;
     private bool _isRun;
     private bool _isGrounded = true;
+    private bool _isAiming;
     private float _shotPulse;
     private Vector3 _lastPos;
     private float _walkCycle;
@@ -20,6 +22,7 @@ public sealed class RemotePlayerVisual
     private Light _flashlight;
     private bool _flashlightOn;
     private float _flashlightIntensity = 3f;
+    private readonly RemoteWeaponRig _weaponRig;
 
     private Transform _rootBone, _spine01, _headBone;
     private Transform _armL, _armR, _forearmL, _forearmR;
@@ -29,8 +32,9 @@ public sealed class RemotePlayerVisual
     private Quaternion _baseSpineRot, _baseHeadRot;
     private Quaternion _baseArmLRot, _baseArmRRot, _baseForearmLRot, _baseForearmRRot;
     private Quaternion _baseThighLRot, _baseThighRRot, _baseLegLRot, _baseLegRRot;
+    private bool _armsNeedIdleDrop;
 
-    public RemotePlayerVisual(GameObject root, PlayerFlashlight sourceFlashlight)
+    internal RemotePlayerVisual(GameObject root, PlayerFlashlight sourceFlashlight, AssetManager assets)
     {
         Root = root;
         _targetPos = root.transform.position;
@@ -39,6 +43,8 @@ public sealed class RemotePlayerVisual
 
         CacheBones(root.transform);
         CalibrateBodyPivot(root.transform);
+        if (assets != null)
+            _weaponRig = new RemoteWeaponRig(root.transform, _headBone, assets);
 
         var flashlightObject = new GameObject("RemotePartner_Flashlight");
         flashlightObject.transform.SetParent(root.transform, false);
@@ -120,6 +126,9 @@ public sealed class RemotePlayerVisual
                 case "leg_stretch.r": _legR = t; _baseLegRRot = t.localRotation; break;
             }
         }
+
+        if (_armL != null && _forearmL != null)
+            _armsNeedIdleDrop = Mathf.Abs(_forearmL.position.y - _armL.position.y) < 0.12f;
     }
 
     public void Teleport(Vector3 pos, float yaw)
@@ -135,7 +144,7 @@ public sealed class RemotePlayerVisual
         }
     }
 
-    public void SetTargetState(Vector3 pos, float yaw, float pitch, bool isSit, bool isRun, bool grounded, bool flashlightOn)
+    public void SetTargetState(Vector3 pos, float yaw, float pitch, bool isSit, bool isRun, bool grounded, bool flashlightOn, bool isAiming = false)
     {
         _targetPos = pos;
         _targetYaw = yaw;
@@ -144,9 +153,19 @@ public sealed class RemotePlayerVisual
         _isRun = isRun;
         _isGrounded = grounded;
         _flashlightOn = flashlightOn;
+        _isAiming = isAiming;
     }
 
-    public void PlayShot() => _shotPulse = 0.18f;
+    public void SetWeapon(string weaponName) => _weaponRig?.SetWeapon(weaponName);
+
+    public void PlayShot()
+    {
+        _shotPulse = 0.18f;
+        _weaponRig?.TriggerShot();
+    }
+
+    public void PlayOverheat() => _weaponRig?.TriggerOverheat();
+    public void PlayInspect() => _weaponRig?.TriggerInspect();
 
     public void UpdateInterpolation(float dt)
     {
@@ -201,26 +220,46 @@ public sealed class RemotePlayerVisual
             _headBone.localRotation = _baseHeadRot;
             _headBone.rotation = Quaternion.AngleAxis(Mathf.Clamp(_targetPitch * 0.6f, -35f, 35f), charRight) * _headBone.rotation;
         }
-        if (_armL != null)
+
+        bool driveArmsWithHonami = _weaponRig != null && _weaponRig.IsActive && _weaponRig.HasWeapon;
+
+        if (driveArmsWithHonami)
         {
-            _armL.localRotation = _baseArmLRot;
-            _armL.rotation = Quaternion.AngleAxis(-breathe, charForward) * Quaternion.AngleAxis(swing * 0.8f, charRight) * _armL.rotation;
+            if (_spine01 != null)
+                _spine01.rotation = Quaternion.AngleAxis(18f, Root.transform.up) * _spine01.rotation;
+            if (_headBone != null)
+                _headBone.rotation = Quaternion.AngleAxis(-18f, Root.transform.up) * _headBone.rotation;
         }
-        if (_armR != null)
+
+        _weaponRig?.UpdateRig(_targetPitch, speed, _isAiming);
+
+        if (!driveArmsWithHonami)
         {
-            _armR.localRotation = _baseArmRRot;
-            float recoil = (_shotPulse / 0.18f) * 18f;
-            _armR.rotation = Quaternion.AngleAxis(breathe, charForward) * Quaternion.AngleAxis(-swing * 0.8f - recoil, charRight) * _armR.rotation;
-        }
-        if (_forearmL != null)
-        {
-            _forearmL.localRotation = _baseForearmLRot;
-            _forearmL.rotation = Quaternion.AngleAxis(-Mathf.Max(0f, swing) * 0.4f, charRight) * _forearmL.rotation;
-        }
-        if (_forearmR != null)
-        {
-            _forearmR.localRotation = _baseForearmRRot;
-            _forearmR.rotation = Quaternion.AngleAxis(-Mathf.Max(0f, -swing) * 0.4f, charRight) * _forearmR.rotation;
+            float idleDropL = _armsNeedIdleDrop ? 72f : 0f;
+            float idleDropR = _armsNeedIdleDrop ? -72f : 0f;
+            float elbowIdle = _armsNeedIdleDrop ? -12f : 0f;
+
+            if (_armL != null)
+            {
+                _armL.localRotation = _baseArmLRot;
+                _armL.rotation = Quaternion.AngleAxis(idleDropL - breathe, charForward) * Quaternion.AngleAxis(swing * 0.8f, charRight) * _armL.rotation;
+            }
+            if (_armR != null)
+            {
+                _armR.localRotation = _baseArmRRot;
+                float recoil = (_shotPulse / 0.18f) * 18f;
+                _armR.rotation = Quaternion.AngleAxis(idleDropR + breathe, charForward) * Quaternion.AngleAxis(-swing * 0.8f - recoil, charRight) * _armR.rotation;
+            }
+            if (_forearmL != null)
+            {
+                _forearmL.localRotation = _baseForearmLRot;
+                _forearmL.rotation = Quaternion.AngleAxis(elbowIdle - Mathf.Max(0f, swing) * 0.4f, charRight) * _forearmL.rotation;
+            }
+            if (_forearmR != null)
+            {
+                _forearmR.localRotation = _baseForearmRRot;
+                _forearmR.rotation = Quaternion.AngleAxis(elbowIdle - Mathf.Max(0f, -swing) * 0.4f, charRight) * _forearmR.rotation;
+            }
         }
 
         float crouchHip = _isSit ? -55f : (!_isGrounded ? -12f : 0f);
@@ -234,6 +273,7 @@ public sealed class RemotePlayerVisual
 
     public void Destroy()
     {
+        _weaponRig?.Destroy();
         if (Root != null)
         {
             UnityEngine.Object.Destroy(Root);

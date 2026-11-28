@@ -3,6 +3,7 @@ using System.IO;
 using DaiCoop.Core;
 using DaiCoop.Networking;
 using DaiCoop.Visuals;
+using Daisen.Managers;
 using Daisen.Weapon;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -18,6 +19,8 @@ internal sealed class WeaponSyncModule : ICoopModule
     private IntPtr _capturedWeapon;
     private Vector3 _capturedAimOrigin;
     private Vector3 _capturedAimDirection;
+    private IntPtr _trackedOverheatWeapon;
+    private bool _wasOverheated;
 
     public WeaponSyncModule(CoopSession session, LocalPlayerTracker local, Func<RemotePlayerVisual> getRemoteVisual)
     {
@@ -29,11 +32,14 @@ internal sealed class WeaponSyncModule : ICoopModule
     public void RegisterPackets(PacketRouter router)
     {
         router.Register(CoopMessage.PlayerShot, (_, r) => HandleRemoteShot(r));
+        router.Register(CoopMessage.PlayerOverheat, (_, r) => HandleRemoteOverheat(r));
+        router.Register(CoopMessage.PlayerInspect, (_, r) => HandleRemoteInspect(r));
     }
 
     public void CaptureLocalWeaponAim(BaseWeapon weapon)
     {
-        if (!_session.PeerReady || weapon == null || _local.LocalPlayer == null) return;
+        if (weapon == null || _local.LocalPlayer == null) return;
+        if (!_session.PeerReady) return;
         Camera cam = Camera.main;
         _capturedWeapon = weapon.Pointer;
         _capturedAimOrigin = cam != null ? cam.transform.position : _local.LocalPlayer.transform.position + Vector3.up * 1.5f;
@@ -42,7 +48,13 @@ internal sealed class WeaponSyncModule : ICoopModule
 
     public void OnLocalWeaponShoot(BaseWeapon weapon)
     {
-        if (!_session.PeerReady || _local.LocalPlayer == null) return;
+        if (!_session.PeerReady)
+        {
+            if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
+                _getRemoteVisual()?.PlayShot();
+            return;
+        }
+        if (_local.LocalPlayer == null) return;
         Camera cam = Camera.main;
         bool captured = weapon != null && _capturedWeapon == weapon.Pointer;
         Vector3 origin = captured ? _capturedAimOrigin
@@ -57,6 +69,41 @@ internal sealed class WeaponSyncModule : ICoopModule
             w.Write(SceneManager.GetActiveScene().name);
             w.Write(hitPoint.x); w.Write(hitPoint.y); w.Write(hitPoint.z);
         });
+    }
+
+    public void OnLocalWeaponOverheat(WeaponTemperature temperature)
+    {
+        if (temperature == null) return;
+        if (!_session.PeerReady)
+        {
+            if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
+                _getRemoteVisual()?.PlayOverheat();
+            return;
+        }
+        _session.SendPeer(CoopMessage.PlayerOverheat, true, w => w.Write(SceneManager.GetActiveScene().name));
+    }
+
+    private void HandleRemoteOverheat(BinaryReader reader)
+    {
+        if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        _getRemoteVisual()?.PlayOverheat();
+    }
+
+    public void OnLocalWeaponInspect()
+    {
+        if (!_session.PeerReady)
+        {
+            if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
+                _getRemoteVisual()?.PlayInspect();
+            return;
+        }
+        _session.SendPeer(CoopMessage.PlayerInspect, true, w => w.Write(SceneManager.GetActiveScene().name));
+    }
+
+    private void HandleRemoteInspect(BinaryReader reader)
+    {
+        if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        _getRemoteVisual()?.PlayInspect();
     }
 
     private void HandleRemoteShot(BinaryReader reader)
@@ -102,8 +149,48 @@ internal sealed class WeaponSyncModule : ICoopModule
         }
     }
 
-    public void OnTick(float dt) { }
+    public void OnTick(float dt) => PollLocalOverheat();
     public void OnLateTick(float dt) { }
     public void OnSceneChanged(string oldScene, string newScene) { }
-    public void OnSessionReset() { _capturedWeapon = IntPtr.Zero; }
+    public void OnSessionReset()
+    {
+        _capturedWeapon = IntPtr.Zero;
+        _trackedOverheatWeapon = IntPtr.Zero;
+        _wasOverheated = false;
+    }
+
+    public void PollLocalOverheat()
+    {
+        if (_local.LocalPlayer == null) return;
+        var inv = _local.LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
+        var weapon = inv != null ? inv.CurrentSelectBaseWeapon : null;
+        if (weapon == null)
+        {
+            _trackedOverheatWeapon = IntPtr.Zero;
+            _wasOverheated = false;
+            return;
+        }
+
+        if (_trackedOverheatWeapon != weapon.Pointer)
+        {
+            _trackedOverheatWeapon = weapon.Pointer;
+            var initTemp = weapon.GetModule<WeaponTemperature>();
+            _wasOverheated = initTemp != null && initTemp.IsOverheat;
+            return;
+        }
+
+        var temp = weapon.GetModule<WeaponTemperature>();
+        bool isOverheat = temp != null && temp.IsOverheat;
+        if (isOverheat && !_wasOverheated)
+            OnLocalWeaponOverheat(temp);
+        _wasOverheated = isOverheat;
+
+        if (!isOverheat && (PauseManager.Instance == null || !PauseManager.Instance.IsPaused))
+        {
+            var aim = weapon.GetModule<WeaponAim>();
+            bool isAiming = aim != null && aim.IsAiming;
+            if (!isAiming && InputManager.Instance != null && InputManager.Instance.Player.WeaponInspection.WasPressedThisFrame())
+                OnLocalWeaponInspect();
+        }
+    }
 }

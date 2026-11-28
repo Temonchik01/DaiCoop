@@ -5,6 +5,7 @@ using DaiCoop.Core;
 using DaiCoop.Networking;
 using DaiCoop.Visuals;
 using Daisen.Player;
+using Daisen.Weapon;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -35,6 +36,14 @@ internal sealed class PlayerSyncModule : ICoopModule
     private uint _lastTransformSeq;
     private bool _deathSent;
     private bool _remoteDeathRequested;
+    private string _lastSentWeapon = string.Empty;
+    private string _remoteWeapon = string.Empty;
+    private WeaponInventory _localInventory;
+    private bool _dummyMode;
+    private Vector3 _dummyPos;
+    private float _dummyYaw;
+
+    public bool IsDummyActive => _dummyMode && !_session.HasPartner && RemoteVisual != null;
 
     public PlayerSyncModule(CoopSession session, LocalPlayerTracker local, AssetManager assets)
     {
@@ -51,6 +60,7 @@ internal sealed class PlayerSyncModule : ICoopModule
         router.Register(CoopMessage.PlayerTransform, HandleTransform);
         router.Register(CoopMessage.PlayerState, HandleState);
         router.Register(CoopMessage.PlayerDeath, HandleDeath);
+        router.Register(CoopMessage.PlayerWeapon, HandleWeapon);
     }
 
     public void SpawnRemoteVisual(string characterId = AssetManager.DefaultCharacterId)
@@ -59,12 +69,16 @@ internal sealed class PlayerSyncModule : ICoopModule
         if (_local.LocalPlayer == null) return;
         var clone = _assets.InstantiateCharacter(characterId, _local.GetGroundedPosition(), _local.LocalPlayer.transform.eulerAngles.y);
         if (clone == null) return;
-        RemoteVisual = new RemotePlayerVisual(clone, _local.ResolveFlashlight());
+        RemoteVisual = new RemotePlayerVisual(clone, _local.ResolveFlashlight(), _assets);
+        if (!string.IsNullOrEmpty(_remoteWeapon))
+            RemoteVisual.SetWeapon(_remoteWeapon);
+        _lastSentWeapon = string.Empty;
         Plugin.Log.LogInfo($"[COOP] Заспавнено візуал '{characterId}' у сцені {SceneManager.GetActiveScene().name}.");
     }
 
     public void DestroyRemoteVisual()
     {
+        _dummyMode = false;
         RemoteVisual?.Destroy();
         RemoteVisual = null;
     }
@@ -76,8 +90,13 @@ internal sealed class PlayerSyncModule : ICoopModule
         if (RemoteVisual != null)
         {
             Vector3 frontPos = _local.GetGroundedPosition() + _local.LocalPlayer.transform.forward * 2.0f;
-            RemoteVisual.Teleport(frontPos, _local.LocalPlayer.transform.eulerAngles.y + 180f);
-            Plugin.Log.LogInfo("[COOP] Тестового двійника заспавнено на підлозі перед вами (F4).");
+            float yaw = _local.LocalPlayer.transform.eulerAngles.y + 180f;
+            _dummyPos = frontPos;
+            _dummyYaw = yaw;
+            _dummyMode = !_session.HasPartner;
+            RemoteVisual.Teleport(frontPos, yaw);
+            RemoteVisual.SetWeapon(GetLocalWeaponName());
+            Plugin.Log.LogInfo("[COOP] Тестового двійника заспавнено на підлозі перед вами (F4) - копіює вашу зброю, приціл і постріли.");
         }
     }
 
@@ -107,8 +126,26 @@ internal sealed class PlayerSyncModule : ICoopModule
                 _healthSendTimer = 0f;
                 SendLocalState();
             }
+            SyncLocalWeaponIfChanged();
         }
         if (PendingRemoteDeath) ApplyPartnerDeath();
+    }
+
+    public void UpdateDummyMirror()
+    {
+        if (!IsDummyActive || _local.LocalPlayer == null) return;
+        _local.GetViewAngles(out _, out float pitch);
+        var p = _local.LocalPlayer;
+        RemoteVisual.SetWeapon(GetLocalWeaponName());
+        RemoteVisual.SetTargetState(
+            _dummyPos,
+            _dummyYaw,
+            pitch,
+            p.IsSit,
+            p.IsRunning,
+            p.IsGrounded,
+            _local.IsFlashlightOn(RemoteVisual),
+            IsLocalAiming());
     }
 
     public void OnLateTick(float dt) => RemoteVisual?.UpdateInterpolation(dt);
@@ -126,6 +163,47 @@ internal sealed class PlayerSyncModule : ICoopModule
         _remoteDeathRequested = false;
         PendingRemoteDeath = false;
         PartnerDeathAt = 0f;
+        _lastSentWeapon = string.Empty;
+        _remoteWeapon = string.Empty;
+        _localInventory = null;
+    }
+
+    private string GetLocalWeaponName()
+    {
+        if (_local.LocalPlayer == null) return string.Empty;
+        if (_localInventory == null)
+            _localInventory = _local.LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
+        var weapon = _localInventory != null ? _localInventory.CurrentSelectBaseWeapon : null;
+        if (weapon == null)
+        {
+            var handManager = FPSHandManager.Instance;
+            if (handManager != null && handManager.CurrentWeaponSetup != null)
+                weapon = handManager.CurrentWeaponSetup.GetComponentInParent<BaseWeapon>();
+        }
+        return weapon != null ? AssetManager.NormalizeAssetName(weapon.gameObject.name) : string.Empty;
+    }
+
+    private bool IsLocalAiming()
+    {
+        if (_local.LocalPlayer == null) return false;
+        if (_localInventory == null)
+            _localInventory = _local.LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
+        var weapon = _localInventory != null ? _localInventory.CurrentSelectBaseWeapon : null;
+        if (weapon == null) return false;
+        var aim = weapon.GetModule<WeaponAim>();
+        return aim != null && aim.IsAiming;
+    }
+
+    private void SyncLocalWeaponIfChanged()
+    {
+        string current = GetLocalWeaponName();
+        if (string.Equals(current, _lastSentWeapon, StringComparison.OrdinalIgnoreCase)) return;
+        _lastSentWeapon = current;
+        _session.SendPeer(CoopMessage.PlayerWeapon, true, w =>
+        {
+            w.Write(SceneManager.GetActiveScene().name);
+            w.Write(current);
+        });
     }
 
     private void SendTransform()
@@ -133,6 +211,7 @@ internal sealed class PlayerSyncModule : ICoopModule
         Vector3 pos = _local.GetGroundedPosition();
         _local.GetViewAngles(out float yaw, out float pitch);
         var p = _local.LocalPlayer;
+        bool isAiming = IsLocalAiming();
         _session.SendPeer(CoopMessage.PlayerTransform, false, w =>
         {
             w.Write(SceneManager.GetActiveScene().name);
@@ -140,6 +219,7 @@ internal sealed class PlayerSyncModule : ICoopModule
             w.Write(yaw); w.Write(pitch);
             w.Write(p.IsSit); w.Write(p.IsRunning); w.Write(p.IsGrounded);
             w.Write(_local.IsFlashlightOn(RemoteVisual));
+            w.Write(isAiming);
         });
     }
 
@@ -165,6 +245,7 @@ internal sealed class PlayerSyncModule : ICoopModule
         bool run = reader.ReadBoolean();
         bool grounded = reader.ReadBoolean();
         bool flashlightOn = reader.ReadBoolean();
+        bool isAiming = reader.BaseStream.Position < reader.BaseStream.Length && reader.ReadBoolean();
 
         float now = Time.realtimeSinceStartup;
         if (_hasRemotePosition && now > _remotePositionTime + 0.001f)
@@ -172,7 +253,15 @@ internal sealed class PlayerSyncModule : ICoopModule
         _remotePosition = pos;
         _remotePositionTime = now;
         _hasRemotePosition = true;
-        RemoteVisual?.SetTargetState(pos, yaw, pitch, sit, run, grounded, flashlightOn);
+        RemoteVisual?.SetTargetState(pos, yaw, pitch, sit, run, grounded, flashlightOn, isAiming);
+    }
+
+    private void HandleWeapon(uint sequence, BinaryReader reader)
+    {
+        if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        string weaponName = reader.ReadString();
+        _remoteWeapon = AssetManager.NormalizeAssetName(weaponName);
+        RemoteVisual?.SetWeapon(_remoteWeapon);
     }
 
     private void HandleState(uint sequence, BinaryReader reader)
