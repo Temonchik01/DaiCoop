@@ -22,6 +22,10 @@ internal sealed class PlayerSyncModule : ICoopModule
 
     public RemotePlayerVisual RemoteVisual { get; private set; }
     public int PartnerHealth { get; private set; } = -1;
+    public int PartnerMaxHealth { get; private set; } = 100;
+    public int PartnerCriticalHealth { get; private set; } = 30;
+    public int PartnerEssence { get; private set; } = -1;
+    public int PartnerMaxEssence { get; private set; } = 100;
     public bool PartnerDead { get; private set; }
     public bool PendingRemoteDeath { get; private set; }
     public float PartnerDeathAt { get; private set; }
@@ -276,6 +280,10 @@ internal sealed class PlayerSyncModule : ICoopModule
         _lastTransformSeq = 0;
         _healthSendTimer = 0f;
         PartnerHealth = -1;
+        PartnerMaxHealth = 100;
+        PartnerCriticalHealth = 30;
+        PartnerEssence = -1;
+        PartnerMaxEssence = 100;
         PartnerDead = false;
         _deathSent = false;
         _remoteDeathRequested = false;
@@ -345,10 +353,24 @@ internal sealed class PlayerSyncModule : ICoopModule
     {
         if (_local.LocalHealth == null) return;
         int hp = _local.LocalHealth.CurrentHealth;
+        int maxHp = Math.Max(1, _local.LocalHealth.maximumHealth);
+        int critHp = Math.Max(0, _local.LocalHealth.CryticalHealth);
         bool dead = _local.LocalHealth.IsDead;
+        var heal = _local.ResolveHealController();
+        int essence = heal != null ? heal.HealCount : -1;
+        int maxEssence = heal != null ? Math.Max(1, heal.MaxHeal) : 100;
         if (dead) OnLocalPlayerDeath(_local.LocalHealth);
         string scene = SceneManager.GetActiveScene().name;
-        _session.SendPeer(CoopMessage.PlayerState, false, w => { w.Write(scene); w.Write(hp); w.Write(dead); });
+        _session.SendPeer(CoopMessage.PlayerState, false, w =>
+        {
+            w.Write(scene);
+            w.Write(hp);
+            w.Write(dead);
+            w.Write(maxHp);
+            w.Write(critHp);
+            w.Write(essence);
+            w.Write(maxEssence);
+        });
     }
 
     private void HandleTransform(uint sequence, BinaryReader reader)
@@ -435,6 +457,13 @@ internal sealed class PlayerSyncModule : ICoopModule
         }
         PartnerHealth = hp;
         PartnerDead = dead;
+        if (reader.BaseStream.Length - reader.BaseStream.Position >= 16)
+        {
+            PartnerMaxHealth = Math.Max(1, reader.ReadInt32());
+            PartnerCriticalHealth = Math.Max(0, reader.ReadInt32());
+            PartnerEssence = reader.ReadInt32();
+            PartnerMaxEssence = Math.Max(1, reader.ReadInt32());
+        }
         if (PartnerDead) QueuePartnerDeath();
     }
 
