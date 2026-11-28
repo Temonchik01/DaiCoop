@@ -39,6 +39,7 @@ public sealed class CoopManager : MonoBehaviour
     private SteamLobbyService _lobby;
     private NetworkMetrics _metrics;
     private Win32Input _input;
+    private PartnerNativeHud _partnerNativeHud;
     private CoopHud _hud;
 
     private string _lastScene = "";
@@ -59,7 +60,6 @@ public sealed class CoopManager : MonoBehaviour
         Session = new CoopSession();
         _router = new PacketRouter();
         _input = new Win32Input();
-        _hud = new CoopHud(Session);
         LocalPlayer = new LocalPlayerTracker();
 
         _metrics = new NetworkMetrics(Session);
@@ -96,6 +96,8 @@ public sealed class CoopManager : MonoBehaviour
 
         foreach (var m in _modules) m.RegisterPackets(_router);
         _lobby = new SteamLobbyService(Session, OnPartnerJoined, ContinueSolo);
+        _partnerNativeHud = new PartnerNativeHud(Session, PlayerSync, LocalPlayer, _metrics);
+        _hud = new CoopHud(Session, _lobby, _metrics, _partnerNativeHud, ContinueSolo, () => PlayerSync.TestSpawnDummy());
 
         CoopLog.BindContext(
             () => !Session.HasPartner ? "SOLO" : (Session.IsHost ? "HOST" : "GUEST"),
@@ -150,6 +152,7 @@ public sealed class CoopManager : MonoBehaviour
 
             HandleHotkeys();
             PlayerSync.TrackLocalActions();
+            _hud.Tick(PlayerSync.PendingRemoteDeath, PlayerSync.PartnerDeathAt, PlayerSync.PartnerHealth, PlayerSync.PartnerDead);
             PlayerSync.UpdateDummyMirror();
             if (PlayerSync.IsDummyActive) WeaponSync.PollLocalOverheat();
 
@@ -195,17 +198,12 @@ public sealed class CoopManager : MonoBehaviour
         catch (Exception ex) { CoopLog.Exception("CRASH", "LateUpdate", ex); }
     }
 
-    private void OnGUI()
-    {
-        _hud.Draw(PlayerSync.PendingRemoteDeath, PlayerSync.PartnerDeathAt, PlayerSync.PartnerHealth, PlayerSync.PartnerDead);
-    }
-
     private void HandleHotkeys()
     {
         if (_input.IsKeyJustPressed(Win32Input.VK_F10))
         {
-            _hud.ShowHud = !_hud.ShowHud;
-            CoopLog.Info("PLAYER", $"Hotkey F10: HUD {(_hud.ShowHud ? "ON" : "OFF")}");
+            _hud.ToggleMenu();
+            CoopLog.Info("PLAYER", $"Hotkey F10: Menu {(_hud.MenuOpen ? "OPEN" : "CLOSE")}");
         }
         if (_input.IsKeyJustPressed(Win32Input.VK_F9))
         {
@@ -308,6 +306,7 @@ public sealed class CoopManager : MonoBehaviour
         _cachedFreeSceneName = null;
         _cachedFreeSceneResult = false;
         _cachedFreeSceneAt = 0f;
+        _partnerNativeHud?.ResetState();
         foreach (var m in _modules) m.OnSessionReset();
     }
 

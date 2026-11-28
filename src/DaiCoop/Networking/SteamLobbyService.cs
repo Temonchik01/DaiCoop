@@ -1,9 +1,26 @@
 using System;
+using System.Collections.Generic;
 using DaiCoop.Core;
 using Steamworks;
 using UnityEngine;
 
 namespace DaiCoop.Networking;
+
+internal readonly struct LobbyBrowserEntry
+{
+    public readonly ulong LobbyId;
+    public readonly string HostName;
+    public readonly int MemberCount;
+    public readonly int MaxMembers;
+
+    public LobbyBrowserEntry(ulong lobbyId, string hostName, int memberCount, int maxMembers)
+    {
+        LobbyId = lobbyId;
+        HostName = hostName;
+        MemberCount = memberCount;
+        MaxMembers = maxMembers;
+    }
+}
 
 internal sealed class SteamLobbyService
 {
@@ -16,8 +33,16 @@ internal sealed class SteamLobbyService
     private Callback<LobbyEnter_t> _lobbyEnterCb;
     private Callback<LobbyChatUpdate_t> _lobbyChatUpdateCb;
 
+    private const int MaxLobbySearchResults = 20;
+
+    private readonly List<LobbyBrowserEntry> _foundLobbies = new();
+    private bool _autoJoinFirstFound;
+
     public bool CallbacksInitialized { get; private set; }
     public bool SteamInitFailed { get; private set; }
+    public bool IsRefreshingList { get; private set; }
+    public int LobbyListVersion { get; private set; }
+    public IReadOnlyList<LobbyBrowserEntry> FoundLobbies => _foundLobbies;
 
     public SteamLobbyService(CoopSession session, Action onPartnerJoined, Action<string> onContinueSolo)
     {
@@ -51,24 +76,42 @@ internal sealed class SteamLobbyService
         return true;
     }
 
-    public void CreateLobby()
+    public void CreateLobby(ELobbyType lobbyType = ELobbyType.k_ELobbyTypePublic)
     {
         if (_session.HasLobby || _session.IsConnecting) return;
         _session.IsConnecting = true;
         _session.StatusText = "Створення лобі...";
-        Plugin.Log.LogInfo("[COOP] Створення Steam Lobby...");
-        SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypePublic, 2);
+        Plugin.Log.LogInfo($"[COOP] Створення Steam Lobby ({lobbyType})...");
+        SteamMatchmaking.CreateLobby(lobbyType, 2);
     }
 
     public void FindLobby()
     {
         if (_session.HasLobby || _session.IsConnecting) return;
         _session.IsConnecting = true;
+        _autoJoinFirstFound = true;
+        IsRefreshingList = true;
         _session.StatusText = "Пошук відкритих лобі...";
         Plugin.Log.LogInfo("[COOP] Пошук лобі DaiCoop (Worldwide)...");
+        RequestLobbyListInternal();
+    }
+
+    public void RefreshLobbyList()
+    {
+        if (_session.HasLobby || _session.IsConnecting || IsRefreshingList) return;
+        _autoJoinFirstFound = false;
+        IsRefreshingList = true;
+        _foundLobbies.Clear();
+        LobbyListVersion++;
+        _session.StatusText = "Оновлення списку лобі...";
+        RequestLobbyListInternal();
+    }
+
+    private static void RequestLobbyListInternal()
+    {
         SteamMatchmaking.AddRequestLobbyListDistanceFilter(ELobbyDistanceFilter.k_ELobbyDistanceFilterWorldwide);
         SteamMatchmaking.AddRequestLobbyListStringFilter(CoopSession.LobbyFilterKey, CoopSession.LobbyFilterVal, ELobbyComparison.k_ELobbyComparisonEqual);
-        SteamMatchmaking.AddRequestLobbyListResultCountFilter(10);
+        SteamMatchmaking.AddRequestLobbyListResultCountFilter(MaxLobbySearchResults);
         SteamMatchmaking.RequestLobbyList();
     }
 
@@ -122,22 +165,52 @@ internal sealed class SteamLobbyService
         _session.HostSteamId = _session.MySteamId;
         SteamMatchmaking.SetLobbyData(_session.CurrentLobby, CoopSession.HostKey, _session.HostSteamId.m_SteamID.ToString());
         UpdateHostScene(_session.CurrentSceneName);
+        string myName = SteamFriends.GetPersonaName();
+        if (!string.IsNullOrWhiteSpace(myName))
+            SteamMatchmaking.SetLobbyData(_session.CurrentLobby, CoopSession.HostNameKey, myName);
         _session.StatusText = "Лобі створено (Хост)";
         Plugin.Log.LogInfo($"[COOP] Лобі створено! ID: {_session.CurrentLobby.m_SteamID}");
     }
 
     private void OnLobbyMatchList(LobbyMatchList_t callback)
     {
-        if (_session.HasLobby) { _session.IsConnecting = false; return; }
-        CSteamID lobbyId = SteamMatchmaking.GetLobbyByIndex(0);
-        if (lobbyId.m_SteamID == 0)
+        IsRefreshingList = false;
+        _foundLobbies.Clear();
+
+        for (int i = 0; i < MaxLobbySearchResults; i++)
         {
-            _session.IsConnecting = false;
-            _session.StatusText = "Лобі не знайдено (натисніть F1)";
+            CSteamID id = SteamMatchmaking.GetLobbyByIndex(i);
+            if (id.m_SteamID == 0) break;
+            string hostName = SteamMatchmaking.GetLobbyData(id, CoopSession.HostNameKey);
+            if (string.IsNullOrWhiteSpace(hostName)) hostName = $"Лобі #{id.m_SteamID % 10000}";
+            int members = SteamMatchmaking.GetNumLobbyMembers(id);
+            int maxMembers = SteamMatchmaking.GetLobbyMemberLimit(id);
+            if (maxMembers <= 0) maxMembers = 2;
+            _foundLobbies.Add(new LobbyBrowserEntry(id.m_SteamID, hostName, members, maxMembers));
+        }
+        LobbyListVersion++;
+        Plugin.Log.LogInfo($"[COOP] Знайдено відкритих лобі: {_foundLobbies.Count} (raw={callback.m_nLobbiesMatching})");
+
+        if (_session.HasLobby) { _session.IsConnecting = false; _autoJoinFirstFound = false; return; }
+
+        if (_autoJoinFirstFound)
+        {
+            _autoJoinFirstFound = false;
+            if (_foundLobbies.Count == 0)
+            {
+                _session.IsConnecting = false;
+                _session.StatusText = "Лобі не знайдено";
+                return;
+            }
+            ulong firstId = _foundLobbies[0].LobbyId;
+            _session.StatusText = $"Вхід у лобі {firstId}...";
+            SteamMatchmaking.JoinLobby(new CSteamID(firstId));
             return;
         }
-        _session.StatusText = $"Вхід у лобі {lobbyId.m_SteamID}...";
-        SteamMatchmaking.JoinLobby(lobbyId);
+
+        _session.StatusText = _foundLobbies.Count > 0
+            ? $"Знайдено лобі: {_foundLobbies.Count}"
+            : "Відкритих лобі не знайдено";
     }
 
     private void OnLobbyEnter(LobbyEnter_t callback)
