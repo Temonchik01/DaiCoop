@@ -136,3 +136,15 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# DaiCoop (.NET / BepInEx / local backups)
+bin/
+obj/
+*.dll
+*.pdb
+*.user
+.local_backups/
+backup-before-*/
+DaisenDump/
+*.code-workspace
+!src/DaiCoop/DaiCoop.csproj
