@@ -5,14 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <GameDir Condition="'$(GameDir)' == '' and Exists('$(HOME)/Data/SteamLibrary/steamapps/common/Daisen/')">$(HOME)/Data/SteamLibrary/steamapps/common/Daisen/</GameDir>
     <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Daisen/</GameDir>
   </PropertyGroup>
-  
+
   <ItemGroup>
-    <Compile Include="Plugins.cs" />
-    <Compile Include="CoopTransport.cs" />
     <Reference Include="$(GameDir)/BepInEx/core/*.dll">
       <Private>false</Private>
     </Reference>

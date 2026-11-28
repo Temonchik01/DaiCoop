@@ -3,44 +3,14 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Steamworks;
 
-namespace DaiCoop;
-
-internal enum CoopMessage : byte
-{
-    Hello = 1,
-    Transform = 2,
-    Shot = 3,
-    ScenePrepare = 4,
-    SceneAck = 5,
-    SceneLoaded = 6,
-    WaveStart = 7,
-    Ping = 9,
-    PlayerState = 10,
-    WaveProgress = 11,
-    EventStart = 12,
-    EventStop = 13,
-    PlayerDeath = 14,
-    EventState = 15,
-    EnemyCandidates = 16,
-    EnemyBind = 17,
-    EnemyState = 18,
-    EnemyProjectile = 19,
-    EnemyHit = 20,
-    EnemyPlayerDamage = 21,
-    Pong = 22,
-    EnemyProjectileSpawn = 23,
-    TrainingScene = 24,
-    HubState = 25,
-    SandboxSpawn = 26,
-    SandboxObjectState = 27
-}
+namespace DaiCoop.Networking;
 
 // Steam's legacy P2P entry points are present in the game's steam_api64.dll,
 // while its generated IL2CPP Steamworks assembly omits the managed wrappers.
 internal static class CoopTransport
 {
     private const uint Magic = 0x44414943; // DAIC
-    internal const byte Version = 23;
+    internal const byte Version = 24;
     private const int Channel = 7;
     private const int MaxPacketSize = 2048;
     private static readonly byte[] ReceiveBuffer = new byte[MaxPacketSize];
@@ -94,7 +64,6 @@ internal static class CoopTransport
         if (Networking == IntPtr.Zero || !IsAvailableNative(Networking, out uint size, Channel)) return false;
         if (size > MaxPacketSize || size < 18)
         {
-            // Do not leave an oversized packet at the head of this channel forever.
             if (size < 18)
                 ReadNative(Networking, ReceiveBuffer, (uint)ReceiveBuffer.Length, out _, out _, Channel);
             else if (size < 65536)

@@ -1,0 +1,87 @@
+using System;
+using System.IO;
+using Daisen.Services;
+using UnityEngine;
+
+namespace DaiCoop.Sync.Aspects;
+
+internal sealed class HealthSyncAspect : ISyncAspect
+{
+    public Health Health { get; }
+    public bool DamageUnblocked { get; private set; }
+    private int _lastSentHp = -1;
+    private bool _lastSentAlive = true;
+
+    public SyncAspectMask Mask => SyncAspectMask.Health;
+
+    public HealthSyncAspect(Health health)
+    {
+        Health = health;
+    }
+
+    public bool IsAlive => Health != null && Health.gameObject.activeInHierarchy && Health.CurrentHealth > 0;
+
+    public void OnAttached(NetworkEntity entity, bool isLocalAuthoritative)
+    {
+        if (!isLocalAuthoritative && Health != null)
+        {
+            Health.BlockDamage();
+            DamageUnblocked = false;
+        }
+    }
+
+    public void OnAuthorityChanged(NetworkEntity entity, bool isLocalAuthoritative) { }
+
+    public void OnDetached(NetworkEntity entity)
+    {
+        if (!entity.Dead && !DamageUnblocked && Health != null)
+        {
+            try { Health.UnblockDamage(); DamageUnblocked = true; }
+            catch { }
+        }
+    }
+
+    public bool HasDirtyState(NetworkEntity entity, bool forceFull)
+    {
+        bool alive = IsAlive;
+        int hp = alive ? Health.CurrentHealth : 0;
+        return forceFull || alive != _lastSentAlive || hp != _lastSentHp;
+    }
+
+    public void WriteState(NetworkEntity entity, BinaryWriter writer)
+    {
+        bool alive = IsAlive;
+        int hp = alive ? Health.CurrentHealth : 0;
+        _lastSentAlive = alive;
+        _lastSentHp = hp;
+        writer.Write(alive);
+        writer.Write(hp);
+        if (!alive && !entity.Dead)
+        {
+            entity.Dead = true;
+            Plugin.Log.LogInfo($"[COOP SYNC] Host entity {entity.NetId} ({entity.Kind}) died");
+        }
+    }
+
+    public void ReadState(NetworkEntity entity, BinaryReader reader)
+    {
+        bool alive = reader.ReadBoolean();
+        int hp = reader.ReadInt32();
+        if (Health == null || entity.Dead) return;
+        if (!alive)
+        {
+            if (!DamageUnblocked) { Health.UnblockDamage(); DamageUnblocked = true; }
+            Health.Damage(Math.Max(10000, Health.CurrentHealth + 1000), null);
+            if (Health.CurrentHealth <= 0)
+            {
+                entity.Dead = true;
+                Plugin.Log.LogInfo($"[COOP SYNC] Guest entity {entity.NetId} ({entity.Kind}) died with host");
+            }
+            return;
+        }
+        if (hp > 0) Health.currentHealth = hp;
+    }
+
+    public void TickLocal(NetworkEntity entity, float dt) { }
+    public void TickRemote(NetworkEntity entity, float dt) { }
+}

@@ -1,0 +1,144 @@
+using System;
+using System.IO;
+using DaiCoop.Core;
+using DaiCoop.Enemies;
+using DaiCoop.Networking;
+using DaiCoop.Sync;
+using Daisen.ToolPanel.Core;
+using Daisen.ToolPanel.SpawnMenu.Data;
+using Daisen.ToolPanel.SpawnMenu.UI;
+using UnityEngine;
+
+namespace DaiCoop.Sandbox;
+
+// Hooks SpawnItemButton and registers ALL spawned enemies & props (excluding EssenceCrystal*)
+// into the universal NetworkEntityRegistry so Transform/Physics/Health/Animator/AI sync automatically.
+internal sealed class SandboxSpawnModule : ICoopModule
+{
+    private readonly CoopSession _session;
+    private readonly NetworkEntityRegistry _entities;
+
+    public SandboxSpawnModule(CoopSession session, NetworkEntityRegistry entities)
+    {
+        _session = session;
+        _entities = entities;
+    }
+
+    public static bool IsSandboxScene(string scene)
+    {
+        if (string.IsNullOrWhiteSpace(scene)) return false;
+        if (scene == "Sandbox" || scene == "SandboxTrainingSpheres") return true;
+        var panel = UnityEngine.Object.FindObjectOfType<ToolPanelManager>();
+        return panel != null && panel.gameObject.scene.name == scene;
+    }
+
+    private static bool IsExcludedPrefab(string name) =>
+        !string.IsNullOrEmpty(name) && name.IndexOf("EssenceCrystal", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private static GameObject FindSpawnPrefab(string prefabName)
+    {
+        if (string.IsNullOrEmpty(prefabName)) return null;
+        foreach (var data in Resources.FindObjectsOfTypeAll<SpawnItemData>())
+            if (data?.Prefab != null && data.Prefab.name == prefabName) return data.Prefab;
+        return null;
+    }
+
+    public void RegisterPackets(PacketRouter router)
+    {
+        router.Register(CoopMessage.EntitySpawn, (_, r) => HandleEntitySpawn(r));
+    }
+
+    public void OnSandboxItemSpawned(SpawnItemButton button, int beforeCount)
+    {
+        if (!_session.PeerReady || !IsSandboxScene(_session.CurrentSceneName) || _session.BloodstormManager != null) return;
+        string prefabName = button?.itemData?.Prefab?.name;
+        var list = SpawnedObjectsTracker._spawnedObjects;
+        if (string.IsNullOrEmpty(prefabName) || list == null || list.Count <= beforeCount) return;
+
+        string scene = _session.CurrentSceneName;
+        for (int i = list.Count - 1; i >= beforeCount; i--)
+        {
+            var go = list[i];
+            if (go == null) continue;
+            Vector3 pos = go.transform.position;
+            Quaternion rot = go.transform.rotation;
+
+            if (_session.IsHost)
+            {
+                int netId = IsExcludedPrefab(prefabName) ? -1 : _entities.AllocateDynamicNetId();
+                if (netId >= 0)
+                {
+                    string kind = EnemyProfileRegistry.FindFor(go)?.Kind ?? prefabName;
+                    _entities.RegisterEntity(netId, go, kind, 0, scene, hostOwned: true);
+                }
+                _session.SendPeer(CoopMessage.EntitySpawn, true, w =>
+                {
+                    w.Write(scene); w.Write(prefabName); w.Write(netId);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                });
+                Plugin.Log.LogInfo($"[COOP SANDBOX] Host spawned {prefabName} netId={netId}");
+            }
+            else
+            {
+                list.RemoveAt(i);
+                UnityEngine.Object.Destroy(go);
+                _session.SendPeer(CoopMessage.EntitySpawn, true, w =>
+                {
+                    w.Write(scene); w.Write(prefabName); w.Write(-1);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                });
+                Plugin.Log.LogInfo($"[COOP SANDBOX] Guest requested spawn {prefabName}");
+            }
+        }
+    }
+
+    private void HandleEntitySpawn(BinaryReader reader)
+    {
+        string scene = reader.ReadString();
+        string prefabName = reader.ReadString();
+        int netId = reader.ReadInt32();
+        var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        var rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        if (scene != _session.CurrentSceneName || !IsSandboxScene(_session.CurrentSceneName) || _session.BloodstormManager != null
+            || string.IsNullOrEmpty(prefabName) || prefabName.Length > 128
+            || !float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)) return;
+
+        var prefab = FindSpawnPrefab(prefabName);
+        if (prefab == null) { Plugin.Log.LogWarning($"[COOP SANDBOX] Prefab not found: {prefabName}"); return; }
+        var spawned = UnityEngine.Object.Instantiate(prefab, pos, rot);
+        if (spawned == null) return;
+        SpawnedObjectsTracker.RegisterSpawnedObject(spawned);
+
+        if (_session.IsHost)
+        {
+            int assignedId = IsExcludedPrefab(prefabName) ? -1 : _entities.AllocateDynamicNetId();
+            if (assignedId >= 0)
+            {
+                string kind = EnemyProfileRegistry.FindFor(spawned)?.Kind ?? prefabName;
+                _entities.RegisterEntity(assignedId, spawned, kind, 0, scene, hostOwned: true);
+            }
+            _session.SendPeer(CoopMessage.EntitySpawn, true, w =>
+            {
+                w.Write(scene); w.Write(prefabName); w.Write(assignedId);
+                w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+            });
+            Plugin.Log.LogInfo($"[COOP SANDBOX] Host fulfilled guest spawn {prefabName} netId={assignedId}");
+            return;
+        }
+
+        if (netId >= 0)
+        {
+            string kind = EnemyProfileRegistry.FindFor(spawned)?.Kind ?? prefabName;
+            _entities.RegisterEntity(netId, spawned, kind, 0, scene, hostOwned: true);
+        }
+        Plugin.Log.LogInfo($"[COOP SANDBOX] Guest spawned {prefabName} netId={netId}");
+    }
+
+    public void OnTick(float dt) { }
+    public void OnLateTick(float dt) { }
+    public void OnSceneChanged(string oldScene, string newScene) { }
+    public void OnSessionReset() { }
+}
