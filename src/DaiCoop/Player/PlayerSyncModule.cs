@@ -38,7 +38,6 @@ internal sealed class PlayerSyncModule : ICoopModule
     private bool _remoteDeathRequested;
     private string _lastSentWeapon = string.Empty;
     private string _remoteWeapon = string.Empty;
-    private WeaponInventory _localInventory;
     private bool _dummyMode;
     private Vector3 _dummyPos;
     private float _dummyYaw;
@@ -165,15 +164,13 @@ internal sealed class PlayerSyncModule : ICoopModule
         PartnerDeathAt = 0f;
         _lastSentWeapon = string.Empty;
         _remoteWeapon = string.Empty;
-        _localInventory = null;
     }
 
     private string GetLocalWeaponName()
     {
         if (_local.LocalPlayer == null) return string.Empty;
-        if (_localInventory == null)
-            _localInventory = _local.LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
-        var weapon = _localInventory != null ? _localInventory.CurrentSelectBaseWeapon : null;
+        var inv = _local.ResolveWeaponInventory();
+        var weapon = inv != null ? inv.CurrentSelectBaseWeapon : null;
         if (weapon == null)
         {
             var handManager = FPSHandManager.Instance;
@@ -186,9 +183,8 @@ internal sealed class PlayerSyncModule : ICoopModule
     private bool IsLocalAiming()
     {
         if (_local.LocalPlayer == null) return false;
-        if (_localInventory == null)
-            _localInventory = _local.LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
-        var weapon = _localInventory != null ? _localInventory.CurrentSelectBaseWeapon : null;
+        var inv = _local.ResolveWeaponInventory();
+        var weapon = inv != null ? inv.CurrentSelectBaseWeapon : null;
         if (weapon == null) return false;
         var aim = weapon.GetModule<WeaponAim>();
         return aim != null && aim.IsAiming;

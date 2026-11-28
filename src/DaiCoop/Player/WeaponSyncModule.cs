@@ -162,7 +162,7 @@ internal sealed class WeaponSyncModule : ICoopModule
     public void PollLocalOverheat()
     {
         if (_local.LocalPlayer == null) return;
-        var inv = _local.LocalPlayer.GetComponentInChildren<WeaponInventory>(true);
+        var inv = _local.ResolveWeaponInventory();
         var weapon = inv != null ? inv.CurrentSelectBaseWeapon : null;
         if (weapon == null)
         {
