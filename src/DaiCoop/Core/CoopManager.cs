@@ -141,6 +141,8 @@ public sealed class CoopManager : MonoBehaviour
             }
 
             HandleHotkeys();
+            PlayerSync.UpdateDummyMirror();
+            if (PlayerSync.IsDummyActive) WeaponSync.PollLocalOverheat();
 
             if (_lobby.EnsureInitialized())
             {

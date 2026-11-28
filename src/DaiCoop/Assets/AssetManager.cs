@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using Daisen.Player;
 using Daisen.ToolPanel.SpawnMenu.Data;
+using Daisen.Weapon;
+using HonamiAnimationSystem.Runtime.Core;
+using HonamiAnimationSystem.Runtime.Riggings;
 using UnityEngine;
 
 namespace DaiCoop.Assets;
@@ -18,8 +22,14 @@ internal sealed class AssetManager
     private readonly Dictionary<string, CharacterDescriptor> _descriptors = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CachedTemplate> _characterTemplates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, GameObject> _spawnPrefabCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, GameObject> _weaponPrefabCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Material> _materialCache = new(StringComparer.OrdinalIgnoreCase);
     private GameObject _cacheRoot;
+    private GameObject _handsRigTemplate;
+    private string _weaponAttachPath;
+
+    public HonamiAvatar HandsAvatar { get; private set; }
+    public HonamiRuntimeController DefaultHandController { get; private set; }
 
     public AssetManager()
     {
@@ -90,6 +100,244 @@ internal sealed class AssetManager
     {
         CacheDescriptorMaterials();
         EnsureCharacterTemplate(DefaultCharacterId);
+        CacheFpsHandsRig();
+    }
+
+    public void CacheFpsHandsRig()
+    {
+        var handManager = FPSHandManager.Instance;
+        if (handManager == null) return;
+
+        if (handManager.DefaultHandController != null && DefaultHandController == null)
+            DefaultHandController = handManager.DefaultHandController;
+
+        var sourceAnimator = handManager.HandProfile != null ? handManager.HandProfile.Animator : null;
+        if (sourceAnimator == null) return;
+
+        if (sourceAnimator.Avatar != null && HandsAvatar == null)
+            HandsAvatar = sourceAnimator.Avatar;
+
+        if (_handsRigTemplate != null) return;
+
+        EnsureCacheRoot();
+        var rig = UnityEngine.Object.Instantiate(sourceAnimator.gameObject, _cacheRoot.transform, false);
+        rig.name = "DaiCoop_FpsHandsRigTemplate";
+        rig.SetActive(false);
+
+        foreach (var weapon in rig.GetComponentsInChildren<BaseWeapon>(true))
+            if (weapon != null) UnityEngine.Object.DestroyImmediate(weapon.gameObject);
+        foreach (var smr in rig.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            if (smr != null) UnityEngine.Object.DestroyImmediate(smr);
+        foreach (var mr in rig.GetComponentsInChildren<MeshRenderer>(true))
+            if (mr != null) UnityEngine.Object.DestroyImmediate(mr);
+        foreach (var mf in rig.GetComponentsInChildren<MeshFilter>(true))
+            if (mf != null) UnityEngine.Object.DestroyImmediate(mf);
+
+        foreach (var mb in rig.GetComponentsInChildren<MonoBehaviour>(true))
+        {
+            if (mb == null) continue;
+            if (mb.TryCast<HonamiAnimator>() != null) continue;
+            if (mb.TryCast<HonamiRiggingProcessor>() != null) continue;
+            if (mb.TryCast<HonamiPivotFixer>() != null) continue;
+            UnityEngine.Object.DestroyImmediate(mb);
+        }
+
+        _weaponAttachPath = ResolveRelativePath(sourceAnimator.transform, handManager.WeaponAttachPoint);
+        _handsRigTemplate = rig;
+        Plugin.Log.LogInfo($"[COOP ASSETS] Cached FPS hands rig template (attachPath='{_weaponAttachPath}')");
+    }
+
+    public GameObject InstantiateFpsHandsRig(Transform parent, out HonamiAnimator handsAnimator, out Transform weaponAttachPoint)
+    {
+        CacheFpsHandsRig();
+        handsAnimator = null;
+        weaponAttachPoint = null;
+        if (_handsRigTemplate == null) return null;
+
+        var rig = UnityEngine.Object.Instantiate(_handsRigTemplate, parent, false);
+        rig.name = "RemoteFpsHandsRig";
+        rig.transform.localPosition = Vector3.zero;
+        rig.transform.localRotation = Quaternion.identity;
+        rig.transform.localScale = Vector3.one;
+
+        var unityAnimator = rig.GetComponent<Animator>();
+        if (unityAnimator != null)
+        {
+            unityAnimator.enabled = true;
+            unityAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            unityAnimator.applyRootMotion = false;
+        }
+
+        handsAnimator = rig.GetComponent<HonamiAnimator>();
+        if (handsAnimator != null)
+        {
+            handsAnimator.enabled = true;
+            if (HandsAvatar != null) handsAnimator.avatar = HandsAvatar;
+            if (DefaultHandController != null) handsAnimator.controller = DefaultHandController;
+        }
+
+        weaponAttachPoint = !string.IsNullOrEmpty(_weaponAttachPath)
+            ? rig.transform.Find(_weaponAttachPath)
+            : rig.transform;
+        if (weaponAttachPoint == null) weaponAttachPoint = rig.transform;
+        return rig;
+    }
+
+    public static string NormalizeAssetName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+        string trimmed = name.Trim();
+        const string cloneSuffix = "(Clone)";
+        if (trimmed.EndsWith(cloneSuffix, StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed.Substring(0, trimmed.Length - cloneSuffix.Length).Trim();
+        return trimmed;
+    }
+
+    public GameObject FindWeaponPrefab(string weaponName)
+    {
+        string normalized = NormalizeAssetName(weaponName);
+        if (string.IsNullOrEmpty(normalized)) return null;
+
+        if (_weaponPrefabCache.TryGetValue(normalized, out var cached) && cached != null)
+            return cached;
+
+        var resWeapon = Resources.Load<GameObject>($"Weapons/{normalized}") ?? Resources.Load<GameObject>(normalized);
+        if (resWeapon != null)
+        {
+            _weaponPrefabCache[normalized] = resWeapon;
+            return resWeapon;
+        }
+
+        RefreshWeaponPrefabCache();
+        return _weaponPrefabCache.TryGetValue(normalized, out cached) && cached != null ? cached : null;
+    }
+
+    public GameObject InstantiateRemoteWeapon(
+        string weaponName,
+        Transform attachPoint,
+        out HonamiRuntimeController handController,
+        out HonamiAnimator weaponAnimator)
+    {
+        handController = null;
+        weaponAnimator = null;
+        if (attachPoint == null) return null;
+
+        var prefab = FindWeaponPrefab(weaponName);
+        if (prefab == null)
+        {
+            Plugin.Log.LogWarning($"[COOP ASSETS] Weapon prefab not found: '{weaponName}'");
+            return null;
+        }
+
+        var instance = UnityEngine.Object.Instantiate(prefab, attachPoint, false);
+        instance.name = $"RemoteWeapon_{NormalizeAssetName(weaponName)}";
+        instance.SetActive(false);
+
+        var setup = instance.GetComponentInChildren<WeaponHandSetup>(true);
+        if (setup != null)
+        {
+            instance.transform.localPosition = setup.LocalPositionOffset;
+            instance.transform.localEulerAngles = setup.LocalEulerAnglesOffset;
+            handController = setup.HandController;
+            weaponAnimator = setup.WeaponAnimator != null ? setup.WeaponAnimator.Animator : null;
+        }
+        else
+        {
+            instance.transform.localPosition = Vector3.zero;
+            instance.transform.localEulerAngles = Vector3.zero;
+        }
+        instance.transform.localScale = Vector3.one;
+
+        if (weaponAnimator == null)
+            weaponAnimator = instance.GetComponentInChildren<HonamiAnimator>(true);
+
+        SanitizeWeaponClone(instance);
+        SetLayerRecursive(instance, 0);
+        instance.SetActive(true);
+        return instance;
+    }
+
+    private void RefreshWeaponPrefabCache()
+    {
+        var weapons = Resources.FindObjectsOfTypeAll<BaseWeapon>();
+        if (weapons == null) return;
+
+        for (int i = 0; i < weapons.Length; i++)
+        {
+            var weapon = weapons[i];
+            if (weapon == null) continue;
+            var go = weapon.gameObject;
+            string key = NormalizeAssetName(go.name);
+            if (string.IsNullOrEmpty(key)) continue;
+
+            if (!go.scene.IsValid() || !_weaponPrefabCache.TryGetValue(key, out var existing) || existing == null)
+                _weaponPrefabCache[key] = go;
+        }
+    }
+
+    private static void SanitizeWeaponClone(GameObject root)
+    {
+        foreach (var col in root.GetComponentsInChildren<Collider>(true))
+            if (col != null) col.enabled = false;
+        foreach (var audio in root.GetComponentsInChildren<AudioSource>(true))
+            if (audio != null) audio.enabled = false;
+        foreach (var light in root.GetComponentsInChildren<Light>(true))
+            if (light != null) light.enabled = false;
+
+        for (int pass = 0; pass < 3; pass++)
+        {
+            bool removedAny = false;
+            foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (mb == null) continue;
+                if (mb.TryCast<HonamiAnimator>() != null) continue;
+                if (mb.TryCast<HonamiRiggingProcessor>() != null) continue;
+                if (mb.TryCast<HonamiPivotFixer>() != null) continue;
+                if (pass < 2)
+                {
+                    UnityEngine.Object.DestroyImmediate(mb);
+                    removedAny = true;
+                }
+                else
+                {
+                    mb.enabled = false;
+                }
+            }
+            if (!removedAny) break;
+        }
+
+        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+        {
+            if (r != null)
+            {
+                r.gameObject.SetActive(true);
+                r.enabled = true;
+            }
+        }
+    }
+
+    private static void SetLayerRecursive(GameObject root, int layer)
+    {
+        if (root == null) return;
+        root.layer = layer;
+        var t = root.transform;
+        for (int i = 0; i < t.childCount; i++)
+            SetLayerRecursive(t.GetChild(i).gameObject, layer);
+    }
+
+    private static string ResolveRelativePath(Transform root, Transform target)
+    {
+        if (root == null || target == null || target == root) return string.Empty;
+        var parts = new List<string>();
+        Transform current = target;
+        while (current != null && current != root)
+        {
+            parts.Add(current.name);
+            current = current.parent;
+        }
+        if (current != root) return string.Empty;
+        parts.Reverse();
+        return string.Join("/", parts);
     }
 
     public GameObject EnsureCharacterTemplate(string characterId = DefaultCharacterId)
@@ -213,7 +461,7 @@ internal sealed class AssetManager
         {
             if (renderer == null) continue;
             if (!descriptor.PartMaterialNames.TryGetValue(renderer.gameObject.name, out string expectedMatName)) continue;
-            if (!HasRejectedMaterial(renderer, descriptor.RejectedMaterialSubstrings)) continue;
+            if (!NeedsMaterialRestore(renderer, expectedMatName, descriptor.RejectedMaterialSubstrings)) continue;
 
             var gameMat = FindGameMaterial(expectedMatName);
             if (gameMat == null) continue;
@@ -230,7 +478,7 @@ internal sealed class AssetManager
             Plugin.Log.LogInfo($"[COOP ASSETS] Restored {restored} native game material(s) on '{descriptor.Id}'");
     }
 
-    private static bool HasRejectedMaterial(Renderer renderer, string[] rejectedSubstrings)
+    private static bool NeedsMaterialRestore(Renderer renderer, string expectedMatName, string[] rejectedSubstrings)
     {
         var mats = renderer.sharedMaterials;
         if (mats == null || mats.Length == 0) return true;
@@ -239,6 +487,8 @@ internal sealed class AssetManager
         {
             var mat = mats[i];
             if (mat == null) return true;
+            if (!mat.name.Equals(expectedMatName, StringComparison.OrdinalIgnoreCase))
+                return true;
             for (int j = 0; j < rejectedSubstrings.Length; j++)
             {
                 if (mat.name.IndexOf(rejectedSubstrings[j], StringComparison.OrdinalIgnoreCase) >= 0)
@@ -330,7 +580,7 @@ internal sealed class AssetManager
         if (cleanSceneCandidate != null)
         {
             sourceKind = $"SceneObject({cleanSceneCandidate.scene.name})";
-            isSceneFallback = false;
+            isSceneFallback = true;
             return cleanSceneCandidate;
         }
 

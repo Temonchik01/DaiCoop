@@ -11,6 +11,9 @@ internal enum CoopMessage : byte
     PlayerState = 11,
     PlayerDeath = 12,
     PlayerShot = 13,
+    PlayerWeapon = 14,
+    PlayerOverheat = 15,
+    PlayerInspect = 16,
 
     // Scene & Modes
     ScenePrepare = 20,
