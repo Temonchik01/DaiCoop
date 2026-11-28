@@ -5,6 +5,8 @@ using DaiCoop.Core;
 using DaiCoop.Enemies;
 using DaiCoop.Networking;
 using DaiCoop.Sync;
+using Daisen.Level;
+using Daisen.Services;
 using Daisen.ToolPanel.Core;
 using Daisen.ToolPanel.SpawnMenu.Data;
 using Daisen.ToolPanel.SpawnMenu.UI;
@@ -132,6 +134,18 @@ internal sealed class SandboxSpawnModule : ICoopModule
             _entities.RegisterEntity(netId, spawned, kind, 0, scene, hostOwned: true);
         }
         Plugin.Log.LogInfo($"[COOP SANDBOX] Guest spawned {prefabName} netId={netId}");
+    }
+
+    public void OnItemPickedUp(BaseInteractDetect interactable)
+    {
+        if (!_session.PeerReady || interactable == null) return;
+        if (interactable.TryCast<DroppedItemInteract>() == null) return;
+
+        var entity = _entities.FindEntityForTransform(interactable.transform);
+        if (entity == null || entity.Dead) return;
+
+        Plugin.Log.LogInfo($"[COOP SANDBOX] Despawning picked-up entity {entity.Kind} netId={entity.NetId}");
+        _entities.DespawnEntity(entity.NetId, broadcast: true);
     }
 
     public void OnTick(float dt) { }

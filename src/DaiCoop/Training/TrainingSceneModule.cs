@@ -39,6 +39,14 @@ internal sealed class TrainingSceneModule : ICoopModule
         return manager != null && manager.gameObject.scene.name == scene;
     }
 
+    public void SetGuestTarget(string scene)
+    {
+        if (_session.IsHost || string.IsNullOrWhiteSpace(scene)) return;
+        _targetScene = scene;
+        _nextAttemptAt = 0f;
+        Plugin.Log.LogInfo($"[COOP TRAINING] Guest syncing to host scene {scene}");
+    }
+
     public void RegisterPackets(PacketRouter router)
     {
         router.Register(CoopMessage.TrainingScene, (_, r) => HandleTrainingScene(r));
@@ -113,6 +121,7 @@ internal sealed class TrainingSceneModule : ICoopModule
         if (Time.realtimeSinceStartup < _nextAttemptAt) return;
         _nextAttemptAt = Time.realtimeSinceStartup + 6f;
 
+        SceneSyncModule.EnsureProfileForScene(_targetScene);
         SceneLoading.sceneToLoad = _targetScene;
         try
         {

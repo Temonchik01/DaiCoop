@@ -141,6 +141,7 @@ public sealed class CoopManager : MonoBehaviour
                 CoopLog.Info("SCENE", $"Scene changed: '{(string.IsNullOrEmpty(prev) ? "<init>" : prev)}' -> '{scene}' (sessionScene='{Session.SessionScene ?? "none"}')");
                 Assets.PreloadKnownCharacters();
                 foreach (var m in _modules) m.OnSceneChanged(prev, scene);
+                _lobby.UpdateHostScene(scene);
             }
             else
             {

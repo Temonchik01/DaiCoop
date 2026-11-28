@@ -20,6 +20,7 @@ internal enum CoopMessage : byte
     SceneAck = 21,
     SceneLoaded = 22,
     TrainingScene = 23,
+    HostScene = 24,
 
     // Bloodstorm Waves & Events
     WaveStart = 30,

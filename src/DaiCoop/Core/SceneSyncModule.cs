@@ -5,9 +5,11 @@ using DaiCoop.Player;
 using DaiCoop.Sandbox;
 using DaiCoop.Training;
 using Daisen.Level;
+using Daisen.Service;
 using Daisen.Services;
 using Daisen.UI;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace DaiCoop.Core;
 
@@ -26,6 +28,8 @@ internal sealed class SceneSyncModule : ICoopModule
     private float _scenePrepareTimer;
     private float _sceneLoadedTimer;
     private int _hostStartWave = 1;
+    private string _pendingGuestScene;
+    private float _pendingGuestSceneAt;
 
     public SceneSyncModule(
         CoopSession session,
@@ -48,6 +52,7 @@ internal sealed class SceneSyncModule : ICoopModule
     public void RegisterPackets(PacketRouter router)
     {
         router.Register(CoopMessage.ScenePrepare, (_, r) => HandleScenePrepare(r));
+        router.Register(CoopMessage.HostScene, (_, r) => HandleHostScene(r));
         router.Register(CoopMessage.SceneAck, (_, r) =>
         {
             if (_session.IsHost && r.ReadString() == _session.SessionScene)
@@ -84,8 +89,14 @@ internal sealed class SceneSyncModule : ICoopModule
         if (_training.TryHandleSceneStart(target, out bool trainingAllowed))
             return trainingAllowed;
 
+        if (target == "BloodstormHUB")
+        {
+            if (_session.IsHost && _session.PeerReady && _session.CurrentSceneName != "BloodstormHUB")
+                _session.SendPeer(CoopMessage.HostScene, true, w => w.Write("BloodstormHUB"));
+            return true;
+        }
         if (!_hubTransitionPending || !_session.HasPartner) return true;
-        if (string.IsNullOrWhiteSpace(target) || target == "BloodstormHUB") return true;
+        if (string.IsNullOrWhiteSpace(target)) return true;
 
         if (_session.IsHost)
         {
@@ -116,6 +127,7 @@ internal sealed class SceneSyncModule : ICoopModule
     public void OnTick(float dt)
     {
         if (!_session.HasPartner) return;
+        TickPendingGuestScene();
         if (_session.IsHost && _session.SessionScene != null && !_session.RemoteSceneLoaded)
         {
             _scenePrepareTimer += Time.unscaledDeltaTime;
@@ -126,6 +138,110 @@ internal sealed class SceneSyncModule : ICoopModule
             }
         }
         CheckSceneReady();
+    }
+
+    public void SendHostCurrentScene()
+    {
+        if (!_session.IsHost || !_session.PeerReady) return;
+        string scene = _session.CurrentSceneName;
+        if (string.IsNullOrWhiteSpace(scene) || scene == "SceneLoader" || scene == "InitByStart"
+            || scene == "Disclaimer" || scene == "SplashScreen" || scene == "TrainingSphereEndScreen")
+            return;
+
+        if (_session.BloodstormManager != null && scene != "BloodstormHUB")
+        {
+            if (_session.SessionScene == null)
+            {
+                _session.SessionScene = scene;
+                _hostStartWave = _readHostStartWave();
+            }
+            Plugin.Log.LogInfo($"[COOP SCENE] Syncing joining guest to Bloodstorm {scene}, startWave={_hostStartWave}");
+            _session.SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
+            return;
+        }
+
+        Plugin.Log.LogInfo($"[COOP SCENE] Syncing joining guest to host scene {scene}");
+        _session.SendPeer(CoopMessage.HostScene, true, w => w.Write(scene));
+    }
+
+    private void HandleHostScene(BinaryReader reader)
+    {
+        if (_session.IsHost) return;
+        string scene = reader.ReadString();
+        if (string.IsNullOrWhiteSpace(scene) || scene.Length > 128 || scene == "SceneLoader") return;
+        if (_session.CurrentSceneName == scene || _session.SessionScene == scene) return;
+
+        if (scene == "BloodstormHUB")
+        {
+            _pendingGuestScene = scene;
+            _pendingGuestSceneAt = 0f;
+            _session.StatusText = $"Завантаження {scene}";
+            Plugin.Log.LogInfo($"[COOP SCENE] Host is in {scene}; guest transitioning");
+            return;
+        }
+
+        _pendingGuestScene = null;
+        _session.StatusText = $"Завантаження {scene}";
+        _training.SetGuestTarget(scene);
+    }
+
+    private void TickPendingGuestScene()
+    {
+        if (_pendingGuestScene == null || !_session.PeerReady || _session.IsHost) return;
+        string cur = _session.CurrentSceneName;
+        if (cur == _pendingGuestScene)
+        {
+            _pendingGuestScene = null;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(cur) || cur == "SceneLoader" || cur == "InitByStart"
+            || cur == "Disclaimer" || cur == "SplashScreen")
+            return;
+        if (Time.realtimeSinceStartup < _pendingGuestSceneAt) return;
+        _pendingGuestSceneAt = Time.realtimeSinceStartup + 6f;
+
+        EnsureProfileForScene(_pendingGuestScene);
+        SceneLoading.sceneToLoad = _pendingGuestScene;
+        var ui = UnityEngine.Object.FindObjectOfType<LoadSceneUI>();
+        if (ui != null)
+        {
+            Plugin.Log.LogInfo($"[COOP SCENE] Guest entering SceneLoader for {_pendingGuestScene}");
+            ui.LoadSceneByString("SceneLoader");
+        }
+        else
+        {
+            Plugin.Log.LogInfo($"[COOP SCENE] Guest loading SceneLoader directly for {_pendingGuestScene}");
+            SceneManager.LoadScene("SceneLoader");
+        }
+    }
+
+    internal static void EnsureProfileForScene(string scene, bool forceBloodstorm = false)
+    {
+        if (string.IsNullOrWhiteSpace(scene)) return;
+        string category = null;
+        if (forceBloodstorm || scene == "BloodstormHUB" || scene == "Hospital" || scene == "TheLobbyBloodstorm"
+            || scene == "ThePoolBloodstorm" || scene == "CrogisInstituteArena" || scene == "Arena1" || scene == "Arena2")
+        {
+            category = "Bloodstorm";
+        }
+        else if (scene == "TrainingSpheresMenu" || scene == "TheBulk"
+            || scene.StartsWith("Tutorial", StringComparison.Ordinal)
+            || scene.StartsWith("Ignis", StringComparison.Ordinal)
+            || scene.StartsWith("Lumen", StringComparison.Ordinal)
+            || scene.StartsWith("Arx", StringComparison.Ordinal))
+        {
+            category = "TrainingSpheres";
+        }
+
+        if (category == null) return;
+        if (ProfileSystem.CurrentCategoryName == category && !string.IsNullOrWhiteSpace(ProfileSystem.CurrentProfileName))
+            return;
+
+        ProfileSystem.SetCategory(category);
+        string profile = DifficultyStatic.CurrentDifficulty.ToString();
+        if (string.IsNullOrWhiteSpace(profile)) profile = "Normal";
+        ProfileSystem.SetProfile(profile);
+        Plugin.Log.LogInfo($"[COOP SAVE] Active profile set to {ProfileSystem.CurrentCategoryName}/{ProfileSystem.CurrentProfileName}");
     }
 
     private void WriteScenePrepare(BinaryWriter w)
@@ -152,17 +268,17 @@ internal sealed class SceneSyncModule : ICoopModule
 
     private void StartGuestScene(string scene)
     {
+        _pendingGuestScene = null;
+        EnsureProfileForScene(scene, forceBloodstorm: true);
         var ui = UnityEngine.Object.FindObjectOfType<BloodstormArenaUI>()?.loadSceneUI
             ?? UnityEngine.Object.FindObjectOfType<LoadSceneUI>();
-        if (ui == null)
-        {
-            Plugin.Log.LogError("[COOP SCENE] LoadSceneUI not found; guest cannot start");
-            return;
-        }
         _session.SessionScene = scene;
         SceneLoading.sceneToLoad = scene;
         _session.StatusText = $"Завантаження {scene}";
-        ui.LoadSceneByString("SceneLoader");
+        if (ui != null)
+            ui.LoadSceneByString("SceneLoader");
+        else
+            SceneManager.LoadScene("SceneLoader");
     }
 
     private void CheckSceneReady()
@@ -205,5 +321,7 @@ internal sealed class SceneSyncModule : ICoopModule
         _scenePrepareTimer = 0f;
         _sceneLoadedTimer = 0f;
         _hostStartWave = 1;
+        _pendingGuestScene = null;
+        _pendingGuestSceneAt = 0f;
     }
 }
