@@ -10,6 +10,7 @@ namespace DaiCoop.Core;
 internal sealed class CoopSession
 {
     public const string HostKey = "daicoop_host";
+    public const string SceneKey = "daicoop_scene";
     public const string LobbyFilterKey = "daicoop_v24";
     public const string LobbyFilterVal = "active";
 

@@ -134,6 +134,7 @@ public sealed class CoopManager : MonoBehaviour
                 Session.CurrentSceneName = scene;
                 Assets.PreloadKnownCharacters();
                 foreach (var m in _modules) m.OnSceneChanged(prev, scene);
+                _lobby.UpdateHostScene(scene);
             }
             else
             {
@@ -265,6 +266,7 @@ public sealed class CoopManager : MonoBehaviour
                             Session.SendPeer(CoopMessage.Hello, true);
                             Session.StatusText = $"P2P з {Session.PartnerName} готовий";
                             Plugin.Log.LogInfo($"[COOP P2P] Connected to {Session.PartnerSteamId.m_SteamID}, protocol {CoopTransport.Version}");
+                            if (Session.IsHost) SceneSync.SendHostCurrentScene();
                         }
                         continue;
                     }

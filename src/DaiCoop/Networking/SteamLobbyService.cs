@@ -81,6 +81,14 @@ internal sealed class SteamLobbyService
         SteamMatchmaking.JoinLobby(new CSteamID(lobbyRawId));
     }
 
+    public void UpdateHostScene(string scene)
+    {
+        if (!_session.HasLobby || !_session.IsHost) return;
+        if (string.IsNullOrWhiteSpace(scene) || scene == "SceneLoader" || scene == "InitByStart"
+            || scene == "Disclaimer" || scene == "SplashScreen") return;
+        SteamMatchmaking.SetLobbyData(_session.CurrentLobby, CoopSession.SceneKey, scene);
+    }
+
     public void RefreshHostId()
     {
         if (_session.HasPartner && _session.HostSteamId == CSteamID.Nil
@@ -113,6 +121,7 @@ internal sealed class SteamLobbyService
         SteamMatchmaking.SetLobbyData(_session.CurrentLobby, CoopSession.LobbyFilterKey, CoopSession.LobbyFilterVal);
         _session.HostSteamId = _session.MySteamId;
         SteamMatchmaking.SetLobbyData(_session.CurrentLobby, CoopSession.HostKey, _session.HostSteamId.m_SteamID.ToString());
+        UpdateHostScene(_session.CurrentSceneName);
         _session.StatusText = "Лобі створено (Хост)";
         Plugin.Log.LogInfo($"[COOP] Лобі створено! ID: {_session.CurrentLobby.m_SteamID}");
     }
