@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using DaiCoop.Core;
 using Steamworks;
 
 namespace DaiCoop.Networking;
@@ -15,6 +16,19 @@ internal static class CoopTransport
     private const int MaxPacketSize = 2048;
     private static readonly byte[] ReceiveBuffer = new byte[MaxPacketSize];
     private static IntPtr _networking;
+
+    internal static long PacketsSent;
+    internal static long PacketsReceived;
+    internal static long SendFailures;
+    internal static long DroppedPackets;
+
+    internal static void ResetStats()
+    {
+        PacketsSent = 0;
+        PacketsReceived = 0;
+        SendFailures = 0;
+        DroppedPackets = 0;
+    }
 
     [DllImport("steam_api64", EntryPoint = "SteamAPI_SteamNetworking_v006", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr GetNetworking();
@@ -51,9 +65,21 @@ internal static class CoopTransport
             payload?.Invoke(writer);
         }
         byte[] bytes = stream.ToArray();
-        if (bytes.Length > MaxPacketSize) return false;
+        if (bytes.Length > MaxPacketSize)
+        {
+            SendFailures++;
+            CoopLog.ThrottledError("NET", $"oversize_{type}", 3f, $"Packet {type} too large ({bytes.Length} > {MaxPacketSize} bytes) - dropped!");
+            return false;
+        }
         // 0 = unreliable, 2 = reliable in EP2PSend.
-        return SendNative(Networking, peer.m_SteamID, bytes, (uint)bytes.Length, reliable ? 2 : 0, Channel);
+        bool ok = SendNative(Networking, peer.m_SteamID, bytes, (uint)bytes.Length, reliable ? 2 : 0, Channel);
+        if (ok) PacketsSent++;
+        else
+        {
+            SendFailures++;
+            CoopLog.ThrottledWarn("NET", $"send_fail_{type}", 3f, $"SendP2PPacket failed for {type} ({bytes.Length}B, reliable={reliable})");
+        }
+        return ok;
     }
 
     internal static bool TryRead(CSteamID expectedPeer, CSteamID lobby, out CoopMessage type, out uint sequence, out BinaryReader payload)
@@ -64,6 +90,8 @@ internal static class CoopTransport
         if (Networking == IntPtr.Zero || !IsAvailableNative(Networking, out uint size, Channel)) return false;
         if (size > MaxPacketSize || size < 18)
         {
+            DroppedPackets++;
+            CoopLog.ThrottledWarn("NET", "bad_size", 3f, $"Dropped P2P packet with invalid size={size}");
             if (size < 18)
                 ReadNative(Networking, ReceiveBuffer, (uint)ReceiveBuffer.Length, out _, out _, Channel);
             else if (size < 65536)
@@ -71,17 +99,28 @@ internal static class CoopTransport
             return false;
         }
         if (!ReadNative(Networking, ReceiveBuffer, (uint)ReceiveBuffer.Length, out uint read, out ulong sender, Channel)) return false;
-        if (sender != expectedPeer.m_SteamID || read != size || lobby == CSteamID.Nil) return false;
+        if (sender != expectedPeer.m_SteamID || read != size || lobby == CSteamID.Nil)
+        {
+            DroppedPackets++;
+            CoopLog.ThrottledWarn("NET", "bad_sender", 3f, $"Dropped P2P packet: sender={sender} expected={expectedPeer.m_SteamID} read={read}/{size}");
+            return false;
+        }
         var stream = new MemoryStream(ReceiveBuffer, 0, (int)read, false);
         var reader = new BinaryReader(stream);
-        if (reader.ReadUInt32() != Magic || reader.ReadByte() != Version || reader.ReadUInt64() != lobby.m_SteamID)
+        uint magic = reader.ReadUInt32();
+        byte version = reader.ReadByte();
+        ulong pktLobby = reader.ReadUInt64();
+        if (magic != Magic || version != Version || pktLobby != lobby.m_SteamID)
         {
+            DroppedPackets++;
+            CoopLog.ThrottledWarn("NET", "bad_header", 3f, $"Dropped P2P packet: magic=0x{magic:X8} ver={version} (expected {Version}) lobby={pktLobby}");
             reader.Dispose();
             return false;
         }
         type = (CoopMessage)reader.ReadByte();
         sequence = reader.ReadUInt32();
         payload = reader;
+        PacketsReceived++;
         return true;
     }
 

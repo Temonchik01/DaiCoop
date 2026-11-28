@@ -42,7 +42,29 @@ internal sealed class PlayerSyncModule : ICoopModule
     private Vector3 _dummyPos;
     private float _dummyYaw;
 
+    // Local & remote action transition trackers (state-change only, zero per-frame spam)
+    private bool _localStateInit;
+    private bool _prevLocalSit;
+    private bool _prevLocalRun;
+    private bool _prevLocalGrounded = true;
+    private bool _prevLocalAim;
+    private bool _prevLocalFlashlight;
+    private int _prevLocalHp = -1;
+    private bool _prevLocalDead;
+    private string _prevLocalWeapon = string.Empty;
+    private float _prevTimeScale = 1f;
+
+    private bool _remoteStateInit;
+    private bool _prevRemoteSit;
+    private bool _prevRemoteRun;
+    private bool _prevRemoteGrounded = true;
+    private bool _prevRemoteAim;
+    private bool _prevRemoteFlashlight;
+    private int _prevRemoteHp = -1;
+    private int _droppedTransformPackets;
+
     public bool IsDummyActive => _dummyMode && !_session.HasPartner && RemoteVisual != null;
+    public int DroppedTransformPackets => _droppedTransformPackets;
 
     public PlayerSyncModule(CoopSession session, LocalPlayerTracker local, AssetManager assets)
     {
@@ -106,7 +128,99 @@ internal sealed class PlayerSyncModule : ICoopModule
             || health == null || _local.LocalHealth == null || health.Pointer != _local.LocalHealth.Pointer) return;
         _deathSent = true;
         _session.SendPeer(CoopMessage.PlayerDeath, true, w => w.Write(_session.SessionScene));
-        Plugin.Log.LogInfo($"[COOP DEATH] Local player died in {_session.SessionScene}; notified partner");
+        CoopLog.Warn("PLAYER", $"Local player died in {_session.SessionScene}; notified partner");
+    }
+
+    public void TrackLocalActions()
+    {
+        float scale = Time.timeScale;
+        if (Mathf.Abs(scale - _prevTimeScale) > 0.05f)
+        {
+            CoopLog.Info("PLAYER", $"Time.timeScale changed: {_prevTimeScale:0.00} -> {scale:0.00}");
+            _prevTimeScale = scale;
+        }
+
+        var p = _local.LocalPlayer;
+        if (p == null)
+        {
+            _localStateInit = false;
+            return;
+        }
+
+        bool sit = p.IsSit;
+        bool run = p.IsRunning;
+        bool grounded = p.IsGrounded;
+        bool aim = IsLocalAiming();
+        bool flashlight = _local.IsFlashlightOn(RemoteVisual);
+        string weapon = GetLocalWeaponName();
+        int hp = _local.LocalHealth != null ? _local.LocalHealth.CurrentHealth : -1;
+        bool dead = _local.LocalHealth != null && _local.LocalHealth.IsDead;
+
+        if (!_localStateInit)
+        {
+            _localStateInit = true;
+            _prevLocalSit = sit;
+            _prevLocalRun = run;
+            _prevLocalGrounded = grounded;
+            _prevLocalAim = aim;
+            _prevLocalFlashlight = flashlight;
+            _prevLocalWeapon = weapon;
+            _prevLocalHp = hp;
+            _prevLocalDead = dead;
+            CoopLog.Info("PLAYER", $"Local active at {_local.GetGroundedPosition():F1}, HP={hp}, weapon='{(string.IsNullOrEmpty(weapon) ? "none" : weapon)}'");
+            return;
+        }
+
+        if (weapon != _prevLocalWeapon)
+        {
+            CoopLog.Info("WEAPON", $"Local switched weapon: '{(string.IsNullOrEmpty(_prevLocalWeapon) ? "none" : _prevLocalWeapon)}' -> '{(string.IsNullOrEmpty(weapon) ? "none" : weapon)}'");
+            _prevLocalWeapon = weapon;
+        }
+        if (hp != _prevLocalHp && hp >= 0)
+        {
+            int delta = _prevLocalHp >= 0 ? hp - _prevLocalHp : 0;
+            string sign = delta > 0 ? $"+{delta}" : delta.ToString();
+            CoopLog.Info("PLAYER", $"Local HP: {_prevLocalHp} -> {hp} ({sign})");
+            _prevLocalHp = hp;
+        }
+        if (dead != _prevLocalDead)
+        {
+            CoopLog.Warn("PLAYER", dead ? "Local player died" : "Local player revived");
+            _prevLocalDead = dead;
+        }
+        if (sit != _prevLocalSit)
+        {
+            CoopLog.Info("PLAYER", sit ? "Local crouch" : "Local stand");
+            _prevLocalSit = sit;
+        }
+        if (run != _prevLocalRun)
+        {
+            CoopLog.ThrottledInfo("PLAYER", "local_run", 1.5f, run ? "Local sprint start" : "Local sprint stop");
+            _prevLocalRun = run;
+        }
+        if (grounded != _prevLocalGrounded)
+        {
+            CoopLog.ThrottledInfo("PLAYER", "local_air", 0.5f, grounded ? "Local landed" : "Local jumped/airborne");
+            _prevLocalGrounded = grounded;
+        }
+        if (aim != _prevLocalAim)
+        {
+            CoopLog.ThrottledInfo("PLAYER", "local_aim", 0.5f, aim ? "Local ADS start" : "Local ADS stop");
+            _prevLocalAim = aim;
+        }
+        if (flashlight != _prevLocalFlashlight)
+        {
+            CoopLog.Info("PLAYER", flashlight ? "Local flashlight ON" : "Local flashlight OFF");
+            _prevLocalFlashlight = flashlight;
+        }
+    }
+
+    public string FormatDiagnostics()
+    {
+        string localPos = _local.LocalPlayer != null ? _local.GetGroundedPosition().ToString("F1") : "null";
+        string localHp = _local.LocalHealth != null ? $"{_local.LocalHealth.CurrentHealth}{( _local.LocalHealth.IsDead ? " DEAD" : "")}" : "null";
+        string remotePos = _hasRemotePosition ? $"{_remotePosition:F1} (age={Time.realtimeSinceStartup - _remotePositionTime:0.00}s)" : "none";
+        return $"Local: pos={localPos} hp={localHp} weapon='{_prevLocalWeapon}' | Partner: pos={remotePos} hp={PartnerHealth} dead={PartnerDead} weapon='{_remoteWeapon}' droppedTransform={_droppedTransformPackets}";
     }
 
     public void OnTick(float dt)
@@ -164,6 +278,9 @@ internal sealed class PlayerSyncModule : ICoopModule
         PartnerDeathAt = 0f;
         _lastSentWeapon = string.Empty;
         _remoteWeapon = string.Empty;
+        _remoteStateInit = false;
+        _prevRemoteHp = -1;
+        _droppedTransformPackets = 0;
     }
 
     private string GetLocalWeaponName()
@@ -231,8 +348,20 @@ internal sealed class PlayerSyncModule : ICoopModule
 
     private void HandleTransform(uint sequence, BinaryReader reader)
     {
-        if (sequence <= _lastTransformSeq) return;
-        if (reader.ReadString() != SceneManager.GetActiveScene().name || reader.BaseStream.Length - reader.BaseStream.Position < 24) return;
+        if (sequence <= _lastTransformSeq)
+        {
+            _droppedTransformPackets++;
+            CoopLog.ThrottledWarn("NET", "drop_player_transform", 5f, $"Dropped out-of-order PlayerTransform seq={sequence} <= {_lastTransformSeq}");
+            return;
+        }
+        string pktScene = reader.ReadString();
+        string activeScene = SceneManager.GetActiveScene().name;
+        if (pktScene != activeScene || reader.BaseStream.Length - reader.BaseStream.Position < 24)
+        {
+            if (pktScene != activeScene)
+                CoopLog.ThrottledWarn("SCENE", "partner_scene_mismatch", 3f, $"Partner is in scene '{pktScene}' while local is in '{activeScene}'");
+            return;
+        }
         _lastTransformSeq = sequence;
         var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         float yaw = reader.ReadSingle();
@@ -245,26 +374,62 @@ internal sealed class PlayerSyncModule : ICoopModule
 
         float now = Time.realtimeSinceStartup;
         if (_hasRemotePosition && now > _remotePositionTime + 0.001f)
+        {
+            float jumpDist = Vector3.Distance(pos, _remotePosition);
+            if (jumpDist > 4f)
+                CoopLog.ThrottledWarn("PARTNER", "partner_snap", 2f, $"Partner position jump {jumpDist:F1}m ({_remotePosition:F1} -> {pos:F1})");
             _remoteVelocity = Vector3.ClampMagnitude((pos - _remotePosition) / (now - _remotePositionTime), 12f);
+        }
         _remotePosition = pos;
         _remotePositionTime = now;
         _hasRemotePosition = true;
         RemoteVisual?.SetTargetState(pos, yaw, pitch, sit, run, grounded, flashlightOn, isAiming);
+
+        if (!_remoteStateInit)
+        {
+            _remoteStateInit = true;
+            _prevRemoteSit = sit;
+            _prevRemoteRun = run;
+            _prevRemoteGrounded = grounded;
+            _prevRemoteAim = isAiming;
+            _prevRemoteFlashlight = flashlightOn;
+            CoopLog.Info("PARTNER", $"Partner synced at {pos:F1}");
+        }
+        else
+        {
+            if (sit != _prevRemoteSit) { CoopLog.Info("PARTNER", sit ? "Partner crouch" : "Partner stand"); _prevRemoteSit = sit; }
+            if (run != _prevRemoteRun) { CoopLog.ThrottledInfo("PARTNER", "remote_run", 1.5f, run ? "Partner sprint start" : "Partner sprint stop"); _prevRemoteRun = run; }
+            if (grounded != _prevRemoteGrounded) { CoopLog.ThrottledInfo("PARTNER", "remote_air", 0.5f, grounded ? "Partner landed" : "Partner jumped/airborne"); _prevRemoteGrounded = grounded; }
+            if (isAiming != _prevRemoteAim) { CoopLog.ThrottledInfo("PARTNER", "remote_aim", 0.5f, isAiming ? "Partner ADS start" : "Partner ADS stop"); _prevRemoteAim = isAiming; }
+            if (flashlightOn != _prevRemoteFlashlight) { CoopLog.Info("PARTNER", flashlightOn ? "Partner flashlight ON" : "Partner flashlight OFF"); _prevRemoteFlashlight = flashlightOn; }
+        }
     }
 
     private void HandleWeapon(uint sequence, BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
         string weaponName = reader.ReadString();
-        _remoteWeapon = AssetManager.NormalizeAssetName(weaponName);
+        string normalized = AssetManager.NormalizeAssetName(weaponName);
+        if (!string.Equals(_remoteWeapon, normalized, StringComparison.OrdinalIgnoreCase))
+            CoopLog.Info("PARTNER", $"Partner switched weapon: '{(string.IsNullOrEmpty(_remoteWeapon) ? "none" : _remoteWeapon)}' -> '{(string.IsNullOrEmpty(normalized) ? "none" : normalized)}'");
+        _remoteWeapon = normalized;
         RemoteVisual?.SetWeapon(_remoteWeapon);
     }
 
     private void HandleState(uint sequence, BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
-        PartnerHealth = reader.ReadInt32();
-        PartnerDead = reader.ReadBoolean();
+        int hp = reader.ReadInt32();
+        bool dead = reader.ReadBoolean();
+        if (hp != _prevRemoteHp)
+        {
+            int delta = _prevRemoteHp >= 0 ? hp - _prevRemoteHp : 0;
+            string sign = delta > 0 ? $"+{delta}" : delta.ToString();
+            CoopLog.Info("PARTNER", $"Partner HP: {_prevRemoteHp} -> {hp} ({sign})");
+            _prevRemoteHp = hp;
+        }
+        PartnerHealth = hp;
+        PartnerDead = dead;
         if (PartnerDead) QueuePartnerDeath();
     }
 

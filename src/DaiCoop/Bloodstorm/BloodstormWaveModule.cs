@@ -73,7 +73,7 @@ internal sealed class BloodstormWaveModule : ICoopModule
         int original = _guestOriginalStartWave;
         _guestOriginalStartWave = -1;
         try { BloodstormStaticData.SetStartWave(original); }
-        catch { }
+        catch (Exception ex) { CoopLog.ThrottledWarn("WAVE", "restore_start_wave", 5f, $"RestoreGuestStartWave failed: {ex.Message}"); }
     }
 
     public void RegisterPackets(PacketRouter router)

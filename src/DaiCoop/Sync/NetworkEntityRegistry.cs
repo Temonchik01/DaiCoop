@@ -57,6 +57,8 @@ internal sealed class NetworkEntityRegistry : ICoopModule
     private float _targetTimer;
     private uint _lastSnapshotSeq;
     private uint _lastDamageSeq;
+    private int _droppedSnapshots;
+    private int _lastUnboundGuestCount;
 
     public NetworkEntityRegistry(
         CoopSession session,
@@ -178,6 +180,37 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         _nextFreeHostId = 0;
         _nextFreeGuestId = 0;
         _lastSnapshotSeq = 0;
+        _droppedSnapshots = 0;
+        _lastUnboundGuestCount = 0;
+    }
+
+    public string FormatDiagnostics(bool verbose)
+    {
+        int total = _entities.Count;
+        int alive = 0, dead = 0, hostOwned = 0, targetGuest = 0;
+        foreach (var e in _entities.Values)
+        {
+            if (e.Dead || e.Root == null) dead++;
+            else alive++;
+            if (e.IsHostOwned) hostOwned++;
+            if (e.TargetGuest) targetGuest++;
+        }
+
+        string summary = $"Entities: total={total} (alive={alive}, dead={dead}, hostOwned={hostOwned}, targetingGuest={targetGuest}) droppedSnap={_droppedSnapshots}";
+        if (!verbose || total == 0) return summary;
+
+        var sb = new System.Text.StringBuilder(512);
+        sb.AppendLine(summary);
+        int shown = 0;
+        foreach (var e in _entities.Values)
+        {
+            if (shown++ >= 24) { sb.AppendLine($"  ... (+{total - 24} more)"); break; }
+            string pos = e.Root != null ? e.Root.transform.position.ToString("F1") : "DESTROYED";
+            var hpAspect = e.GetAspect<HealthSyncAspect>();
+            string hp = hpAspect?.Health != null ? hpAspect.Health.CurrentHealth.ToString() : "-";
+            sb.AppendLine($"  #{e.NetId} {e.Kind} wave={e.Wave} owner={(e.IsHostOwned ? "H" : "G")} dead={e.Dead} hp={hp} target={(e.TargetGuest ? "G" : "H")} pos={pos} mask={e.AspectMask}");
+        }
+        return sb.ToString().TrimEnd();
     }
 
     public void RegisterPackets(PacketRouter router)
@@ -275,7 +308,20 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 candidates.Add((kvp.Key, e.Kind, e.HierarchyPath.Length <= 160 ? e.HierarchyPath : ""));
             }
         }
-        if (candidates.Count == 0) return;
+        if (candidates.Count == 0)
+        {
+            _lastUnboundGuestCount = 0;
+            return;
+        }
+        if (candidates.Count != _lastUnboundGuestCount)
+        {
+            _lastUnboundGuestCount = candidates.Count;
+            CoopLog.Info("SYNC", $"Guest sending {candidates.Count} unbound entity candidate(s) (wave={_getActiveWave()})");
+        }
+        else
+        {
+            CoopLog.ThrottledWarn("SYNC", "guest_still_unbound", 4f, $"Guest still has {candidates.Count} unbound entity candidate(s) waiting for host bind");
+        }
         int wave = _getActiveWave();
         _session.SendPeer(CoopMessage.EntityCandidates, true, w =>
         {
@@ -453,8 +499,19 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         string scene = reader.ReadString();
         int wave = reader.ReadInt32();
         int count = reader.ReadByte();
-        if (scene != _session.CurrentSceneName || wave != _getActiveWave() || count > 16) return;
-        if (sequence <= _lastSnapshotSeq) return;
+        if (scene != _session.CurrentSceneName || wave != _getActiveWave() || count > 16)
+        {
+            CoopLog.ThrottledWarn("SYNC", "snap_mismatch", 3f,
+                $"Ignored EntitySnapshot: pktScene='{scene}' curScene='{_session.CurrentSceneName}' pktWave={wave} curWave={_getActiveWave()} count={count}");
+            return;
+        }
+        if (sequence <= _lastSnapshotSeq)
+        {
+            _droppedSnapshots++;
+            CoopLog.ThrottledWarn("SYNC", "snap_ooo", 3f,
+                $"Dropped out-of-order EntitySnapshot seq={sequence} <= {_lastSnapshotSeq} (count={count}, totalDropped={_droppedSnapshots})");
+            return;
+        }
         _lastSnapshotSeq = sequence;
 
         for (int i = 0; i < count; i++)
@@ -539,9 +596,15 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (_session.IsHost || !_session.PeerReady || localPlayer == null || health == null || damage <= 0 || damage > 10000) return;
         var entity = FindEntityForTransform(health.transform);
         var healthAspect = entity?.GetAspect<HealthSyncAspect>();
-        if (entity == null || healthAspect == null || entity.Dead || healthAspect.DamageUnblocked) return;
+        if (entity == null || healthAspect == null || entity.Dead || healthAspect.DamageUnblocked)
+        {
+            if (entity == null)
+                CoopLog.ThrottledWarn("COMBAT", "guest_hit_unbound", 2f, $"Guest hit unbound enemy '{health.gameObject.name}' dmg={damage} (not synced to host)");
+            return;
+        }
         if (damagedBy == null || (damagedBy.transform != localPlayer.transform && !damagedBy.transform.IsChildOf(localPlayer.transform))) return;
 
+        CoopLog.ThrottledInfo("COMBAT", $"guest_hit_{entity.NetId}", 0.4f, $"Guest hit #{entity.NetId} ({entity.Kind}) dmg={damage}");
         _session.SendPeer(CoopMessage.EntityEvent, true, w =>
         {
             w.Write(_session.CurrentSceneName); w.Write((byte)EntityEventKind.GuestHit);
@@ -663,7 +726,11 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         string scene = reader.ReadString();
         var kind = (EntityEventKind)reader.ReadByte();
         int netId = reader.ReadInt32();
-        if (scene != _session.CurrentSceneName || !_entities.TryGetValue(netId, out var entity) || entity.Dead || entity.Root == null) return;
+        if (scene != _session.CurrentSceneName || !_entities.TryGetValue(netId, out var entity) || entity.Dead || entity.Root == null)
+        {
+            CoopLog.ThrottledWarn("COMBAT", $"ev_drop_{kind}", 3f, $"Ignored EntityEvent {kind} for #{netId} (scene='{scene}' vs '{_session.CurrentSceneName}')");
+            return;
+        }
 
         switch (kind)
         {
@@ -676,6 +743,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 var health = entity.GetAspect<HealthSyncAspect>()?.Health;
                 if (health == null || dmg <= 0 || dmg > 10000 || health.CurrentHealth <= 0) return;
                 var src = _getLocalPlayer()?.gameObject;
+                CoopLog.ThrottledInfo("COMBAT", $"host_apply_hit_{netId}", 0.4f, $"Host applied GuestHit on #{netId} ({entity.Kind}) dmg={dmg} hpBefore={health.CurrentHealth}");
                 if (hasHit) health.Damage(dmg, src, hitPt, hitNorm);
                 else health.Damage(dmg, src);
                 break;

@@ -63,7 +63,12 @@ internal sealed class WeaponSyncModule : ICoopModule
             : cam != null ? cam.transform.forward : _local.LocalPlayer.transform.forward;
         _capturedWeapon = IntPtr.Zero;
 
-        Vector3 hitPoint = Physics.Raycast(origin, dir, out RaycastHit hit, 120f) ? hit.point : origin + dir * 60f;
+        bool didHit = Physics.Raycast(origin, dir, out RaycastHit hit, 120f);
+        Vector3 hitPoint = didHit ? hit.point : origin + dir * 60f;
+        string weaponName = weapon != null ? weapon.gameObject.name : "unknown";
+        string hitDesc = didHit && hit.collider != null ? $"{hit.collider.gameObject.name} ({hit.distance:F1}m)" : "miss";
+        CoopLog.ThrottledInfo("WEAPON", "local_shot", 0.5f, $"Local shot '{weaponName}' -> {hitDesc}");
+
         _session.SendPeer(CoopMessage.PlayerShot, true, w =>
         {
             w.Write(SceneManager.GetActiveScene().name);
@@ -74,6 +79,7 @@ internal sealed class WeaponSyncModule : ICoopModule
     public void OnLocalWeaponOverheat(WeaponTemperature temperature)
     {
         if (temperature == null) return;
+        CoopLog.Info("WEAPON", $"Local weapon overheat ({temperature.gameObject.name})");
         if (!_session.PeerReady)
         {
             if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
@@ -86,11 +92,13 @@ internal sealed class WeaponSyncModule : ICoopModule
     private void HandleRemoteOverheat(BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        CoopLog.Info("PARTNER", "Partner weapon overheat");
         _getRemoteVisual()?.PlayOverheat();
     }
 
     public void OnLocalWeaponInspect()
     {
+        CoopLog.Info("WEAPON", "Local weapon inspect");
         if (!_session.PeerReady)
         {
             if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
@@ -103,6 +111,7 @@ internal sealed class WeaponSyncModule : ICoopModule
     private void HandleRemoteInspect(BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        CoopLog.Info("PARTNER", "Partner weapon inspect");
         _getRemoteVisual()?.PlayInspect();
     }
 
@@ -110,6 +119,7 @@ internal sealed class WeaponSyncModule : ICoopModule
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
         var hitPoint = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        CoopLog.ThrottledInfo("PARTNER", "remote_shot", 0.5f, $"Partner shot -> {hitPoint:F1}");
         var visual = _getRemoteVisual();
         visual?.PlayShot();
 

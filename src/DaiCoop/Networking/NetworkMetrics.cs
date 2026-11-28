@@ -13,6 +13,7 @@ internal sealed class NetworkMetrics : ICoopModule
     private float _maxRttMilliseconds;
 
     public float RttMilliseconds => _rttMilliseconds;
+    public float MaxRttMilliseconds => _maxRttMilliseconds;
 
     public NetworkMetrics(CoopSession session)
     {
@@ -43,7 +44,7 @@ internal sealed class NetworkMetrics : ICoopModule
                     if (Time.realtimeSinceStartup - _lastRttLogTime >= 10f)
                     {
                         _lastRttLogTime = Time.realtimeSinceStartup;
-                        Plugin.Log.LogInfo($"[COOP NET] RTT={_rttMilliseconds:0}ms max={_maxRttMilliseconds:0}ms");
+                        CoopLog.Info("NET", $"RTT={_rttMilliseconds:0}ms max={_maxRttMilliseconds:0}ms sent={CoopTransport.PacketsSent} recv={CoopTransport.PacketsReceived} drop={CoopTransport.DroppedPackets} fail={CoopTransport.SendFailures}");
                         _maxRttMilliseconds = 0f;
                     }
                 }

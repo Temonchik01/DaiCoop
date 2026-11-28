@@ -36,12 +36,16 @@ internal sealed class MoveToolSyncModule : ICoopModule
         if (tool != null && tool._isGrabbing && tool._grabbedRb != null)
         {
             var entity = _entities.FindEntityForTransform(tool._grabbedRb.transform);
-            if (entity != null) currentId = entity.NetId;
+            if (entity != null)
+                currentId = entity.NetId;
+            else
+                CoopLog.ThrottledWarn("SANDBOX", "movetool_unregistered:" + tool._grabbedRb.gameObject.name, 3f,
+                    $"MoveTool grabbed unregistered object '{tool._grabbedRb.gameObject.name}' (will not sync)");
         }
 
         if (_grabbedNetId >= 0 && _grabbedNetId != currentId)
         {
-            // Return authority to host upon release
+            CoopLog.Info("SANDBOX", $"MoveTool released netId={_grabbedNetId}; returning authority to host");
             _entities.SetEntityAuthority(_grabbedNetId, hostOwned: true, broadcast: true);
             _grabbedNetId = -1;
         }
@@ -49,6 +53,7 @@ internal sealed class MoveToolSyncModule : ICoopModule
         if (currentId >= 0 && currentId != _grabbedNetId)
         {
             _grabbedNetId = currentId;
+            CoopLog.Info("SANDBOX", $"MoveTool grabbed netId={_grabbedNetId}; claiming authority (hostOwned={_session.IsHost})");
             _entities.SetEntityAuthority(_grabbedNetId, hostOwned: _session.IsHost, broadcast: true);
         }
     }
