@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using DaiCoop.Assets;
 using DaiCoop.Bloodstorm;
 using DaiCoop.Hub;
 using DaiCoop.Networking;
@@ -8,7 +9,6 @@ using DaiCoop.Sandbox;
 using DaiCoop.Sync;
 using DaiCoop.Training;
 using DaiCoop.UI;
-using DaiCoop.Visuals;
 using Daisen.Player;
 using Steamworks;
 using UnityEngine;
@@ -20,6 +20,7 @@ public sealed class CoopManager : MonoBehaviour
 {
     public static CoopManager Instance { get; private set; }
 
+    internal AssetManager Assets { get; private set; }
     internal CoopSession Session { get; private set; }
     internal LocalPlayerTracker LocalPlayer { get; private set; }
     internal PlayerSyncModule PlayerSync { get; private set; }
@@ -37,7 +38,6 @@ public sealed class CoopManager : MonoBehaviour
     private PacketRouter _router;
     private SteamLobbyService _lobby;
     private NetworkMetrics _metrics;
-    private EmiliaModelLoader _modelLoader;
     private Win32Input _input;
     private CoopHud _hud;
 
@@ -53,15 +53,16 @@ public sealed class CoopManager : MonoBehaviour
     private void Awake()
     {
         Instance = this;
+        Assets = new AssetManager();
+        Assets.PreloadKnownCharacters();
         Session = new CoopSession();
         _router = new PacketRouter();
-        _modelLoader = new EmiliaModelLoader();
         _input = new Win32Input();
         _hud = new CoopHud(Session);
         LocalPlayer = new LocalPlayerTracker();
 
         _metrics = new NetworkMetrics(Session);
-        PlayerSync = new PlayerSyncModule(Session, LocalPlayer, _modelLoader);
+        PlayerSync = new PlayerSyncModule(Session, LocalPlayer, Assets);
         WeaponSync = new WeaponSyncModule(Session, LocalPlayer, () => PlayerSync.RemoteVisual);
         Entities = new NetworkEntityRegistry(
             Session,
@@ -83,7 +84,7 @@ public sealed class CoopManager : MonoBehaviour
             w => Waves.ApplyHostStartWave(w),
             BloodstormWaveModule.ReadLocalStartWave);
         Hub = new HubSyncModule(Session, Entities);
-        SandboxSpawn = new SandboxSpawnModule(Session, Entities);
+        SandboxSpawn = new SandboxSpawnModule(Session, Entities, Assets);
         MoveToolSync = new MoveToolSyncModule(Session, LocalPlayer, Entities);
 
         _modules.AddRange(new ICoopModule[]
@@ -99,7 +100,7 @@ public sealed class CoopManager : MonoBehaviour
     public void RegisterLocalPlayer(PlayerController player)
     {
         LocalPlayer.Register(player);
-        _modelLoader.EnsureTemplate();
+        Assets.PreloadKnownCharacters();
         if (Session.PartnerSteamId != CSteamID.Nil)
             PlayerSync.SpawnRemoteVisual();
     }
@@ -131,6 +132,7 @@ public sealed class CoopManager : MonoBehaviour
                 string prev = _lastScene;
                 _lastScene = scene;
                 Session.CurrentSceneName = scene;
+                Assets.PreloadKnownCharacters();
                 foreach (var m in _modules) m.OnSceneChanged(prev, scene);
             }
             else
@@ -138,7 +140,6 @@ public sealed class CoopManager : MonoBehaviour
                 Session.CurrentSceneName = scene;
             }
 
-            _modelLoader.EnsureTemplate();
             HandleHotkeys();
 
             if (_lobby.EnsureInitialized())

@@ -82,14 +82,18 @@ public sealed class RemotePlayerVisual
     private void CalibrateBodyPivot(Transform root)
     {
         Renderer body = null;
+        Renderer fallback = null;
         foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
         {
-            if (renderer != null && renderer.gameObject.name == "Emilia_Vyshyvanka")
+            if (renderer == null) continue;
+            if (fallback == null) fallback = renderer;
+            if (renderer.gameObject.name == "Emilia_Vyshyvanka")
             {
                 body = renderer;
                 break;
             }
         }
+        if (body == null) body = fallback;
         if (body == null) return;
         _meshOffsetLocal = root.InverseTransformPoint(body.bounds.center);
         _meshOffsetLocal.y = 0f;

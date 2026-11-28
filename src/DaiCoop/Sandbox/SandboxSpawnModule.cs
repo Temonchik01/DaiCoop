@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using DaiCoop.Assets;
 using DaiCoop.Core;
 using DaiCoop.Enemies;
 using DaiCoop.Networking;
@@ -17,11 +18,13 @@ internal sealed class SandboxSpawnModule : ICoopModule
 {
     private readonly CoopSession _session;
     private readonly NetworkEntityRegistry _entities;
+    private readonly AssetManager _assets;
 
-    public SandboxSpawnModule(CoopSession session, NetworkEntityRegistry entities)
+    public SandboxSpawnModule(CoopSession session, NetworkEntityRegistry entities, AssetManager assets)
     {
         _session = session;
         _entities = entities;
+        _assets = assets;
     }
 
     public static bool IsSandboxScene(string scene)
@@ -35,13 +38,7 @@ internal sealed class SandboxSpawnModule : ICoopModule
     private static bool IsExcludedPrefab(string name) =>
         !string.IsNullOrEmpty(name) && name.IndexOf("EssenceCrystal", StringComparison.OrdinalIgnoreCase) >= 0;
 
-    private static GameObject FindSpawnPrefab(string prefabName)
-    {
-        if (string.IsNullOrEmpty(prefabName)) return null;
-        foreach (var data in Resources.FindObjectsOfTypeAll<SpawnItemData>())
-            if (data?.Prefab != null && data.Prefab.name == prefabName) return data.Prefab;
-        return null;
-    }
+    private GameObject FindSpawnPrefab(string prefabName) => _assets.FindSpawnPrefab(prefabName);
 
     public void RegisterPackets(PacketRouter router)
     {
