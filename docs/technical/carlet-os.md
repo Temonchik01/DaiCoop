@@ -1,81 +1,81 @@
-# Технічний опис CarletOS та екосистеми Carlet
+# Technical Description of CarletOS and the Carlet Ecosystem
 
-**CarletEcosystem** (`Assets/Project/Scripts/CarletEcosystem/`) - повноцінна внутрішньоігрова операційна система (термінали/ПК у світі гри) та мобільна платформа **CarletTouch** (телефон гравця), з віртуальною файловою системою, віконним середовищем, шелом, браузером, IDE та аудіо-рушієм.
-
----
-
-## 1. Архітектура підсистем
-
-- `CarletOS/` - десктопна ОС: ядро (`Core/`), віртуальна файлова система (`VFS/`), шел (`Shell/`), термінал (`Terminal/`), налаштування та програми (`Apps/`).
-- `CDE/` (Carlet Desktop Environment) - графічна оболонка: вікна, робочий стіл, панель задач, меню «Пуск», віртуальний курсор, діалоги файлів, контекстні меню.
-- `CarletTouch/` - мобільна ОС/телефон гравця (`CarletTouchManager`, `CarletPay`, `CarletSync`, `IDent`).
-- `OrionFlow/` - браузерний рушій (`OrionRenderer`, `OrionPanel`, `OrionSiteAsset`, `OrionAddress`).
-- `CAE/` (Carlet Audio Engine) - ізольований аудіо-рушій ОС (`CAEAudioEngine`, `CAESoundBank`, `CAESoundChannel`).
-- `CarletCera/` - візуальний дисплейний компонент (`CarletDisplayVolume`).
+**CarletEcosystem** (`Assets/Project/Scripts/CarletEcosystem/`) is a full in-world operating system (for terminals/PCs in game levels) and mobile platform **CarletTouch** (the player's phone), complete with a virtual filesystem, window manager, shell, browser, IDE, and audio engine.
 
 ---
 
-## 2. Завантаження та життєвий цикл (`CarletMotherboard`)
+## 1. Subsystem Architecture
 
-- Файл: `Assets/Project/Scripts/CarletEcosystem/CarletOS/Core/CarletMotherboard.cs`.
-- Симулює апаратну частину конкретного ПК у сцені:
-  - Стани живлення (`CarletSystemState`): `PowerOff` -> `BIOS` -> `BootingOS` -> `LoginScreen` -> `Running` -> `ShuttingDown`.
-  - Генерує унікальний `HardwareID` на сесію, симулює датчики (`CPULoad`, `Temperature`), відстежує `Uptime` та ігровий час (`WorldNow` через `TimeSyncCompanion` або `WorldClock`).
-  - Реєструє та оновлює підсистеми, що реалізують `ICarletSystem` (`GetSystem<T>()`).
-  - Керує зміною активного користувача (`ActiveUser`, `OnActiveUserChanged`) та координує завершення сесії (`OnSessionEnding`, `CarletSessionEndSignal`).
-
----
-
-## 3. Ядро ОС (`CarletOSKernel`)
-
-- Файл: `Assets/Project/Scripts/CarletEcosystem/CarletOS/Core/CarletOSKernel.cs` (`ICarletSystem`).
-- Центральний координатор ОС, який надає доступ до:
-  - `CarletProgramManager` (`Programs`) - реєстрація та запуск `OSProgram` (`GUIProgram`, `CLIProgram`), асоціації файлів (`CarletFileAssociations`).
-  - `CarletOSClipboard` (`Clipboard`) - буфер обміну (текст, PNG-зображення, віртуальні шляхи VFS; може синхронізуватися з системним буфером ОС хоста залежно від `CarletSharedClipboard`).
-  - `CarletSettingsService` (`Settings`) - налаштування ОС та користувача (`CarletPreferencesFile`).
-  - `CarletKeyboardManager` (`KeyboardManager`) - розкладки клавіатури та перехоплення вводу.
-  - `CarletCompanionManager` - фонові сервіси-компаньйони (`CAEAudioCompanion`, `CarletSyncCompanion`, `PresenceCompanion`, `TimeSyncCompanion`).
+- `CarletOS/` - desktop OS: kernel (`Core/`), virtual filesystem (`VFS/`), shell (`Shell/`), terminal (`Terminal/`), settings, and apps (`Apps/`).
+- `CDE/` (Carlet Desktop Environment) - GUI shell: windows, desktop, taskbar, start menu, virtual cursor, file dialogs, context menus.
+- `CarletTouch/` - player's mobile OS (`CarletTouchManager`, `CarletPay`, `CarletSync`, `IDent`).
+- `OrionFlow/` - browser engine (`OrionRenderer`, `OrionPanel`, `OrionSiteAsset`, `OrionAddress`).
+- `CAE/` (Carlet Audio Engine) - isolated OS audio engine (`CAEAudioEngine`, `CAESoundBank`, `CAESoundChannel`).
+- `CarletCera/` - display/monitor visual component (`CarletDisplayVolume`).
 
 ---
 
-## 4. Віртуальна файлова система та збереження (`CarletOSVFS`, `CarletAccountStore`)
+## 2. Boot and Lifecycle (`CarletMotherboard`)
 
-- Файли: `CarletOSVFS.cs` (`CarletOS/VFS/`) та `CarletAccountStore.cs` (`CarletOS/Core/`).
-- **Структура UNIX-подібного дерева**:
-  - Системні директорії: `/Applications`, `/bin`, `/dev`, `/etc`, `/lib`, `/Library`, `/sbin`, `/System`, `/Users`, `/usr`, `/var`, `/tmp`.
-  - Домашні теки користувачів: `/Users/<username>` з підтеками `Desktop`, `Documents`, `Downloads`, `Pictures`, `Music`, `Movies`, `Library`.
-  - Підтримує UNIX-права доступу (`VFSPermissions`, бітові маски `rwx` та власники файлів).
-- **Два типи сховища**:
-  1. **Тимчасовий диск машини**: лежить у `Application.temporaryCachePath/CarletVFS_Machines/<HardwareID>/fs` (очищується при старті гри `DeleteStaleMachines`). Для тимчасових облікових записів (`IsTemporaryVFS`) створюється ізольована одноразова тека.
-  2. **Постійні акаунти Carlet Sync**: зберігаються в `Application.persistentDataPath/CarletVFS/CarletSync/<account>/home` і монтуються поверх `/Users/<account>` (`MountSyncedHomes()`), тому доступні на будь-якому ПК у грі.
+- File: `Assets/Project/Scripts/CarletEcosystem/CarletOS/Core/CarletMotherboard.cs`.
+- Simulates the hardware of a specific in-world PC:
+  - Power states (`CarletSystemState`): `PowerOff` -> `BIOS` -> `BootingOS` -> `LoginScreen` -> `Running` -> `ShuttingDown`.
+  - Generates a per-run `HardwareID`, simulates hardware sensors (`CPULoad`, `Temperature`), tracks `Uptime` and in-world time (`WorldNow` via `TimeSyncCompanion` or `WorldClock`).
+  - Registers and ticks subsystems implementing `ICarletSystem` (`GetSystem<T>()`).
+  - Manages active user switching (`ActiveUser`, `OnActiveUserChanged`) and coordinates session shutdown (`OnSessionEnding`, `CarletSessionEndSignal`).
 
 ---
 
-## 5. Графічна оболонка (`CDE`) та Вбудовані програми
+## 3. OS Kernel (`CarletOSKernel`)
 
-- **Віконний менеджер (`CDEWindowManager`)**: керує вікнами (`CDEBaseWindow`), фокусом, переміщенням, зміною розміру (`CDEWindowBorderResizer`), анімаціями відкриття/закриття (`CDEWindowFadeAnimator`, `Glide`, `Scale`).
-- **Десктоп і панель (`CDEDesktop`, `CDETaskbar`, `CDEStartMenu`, `CDEVirtualCursor`)**: рендерять робочий стіл, панель задач, календарний флайаут, годинник і програмний курсор всередині екрана.
-- **Програми (`CarletOS/Apps/`)**:
-  - `CarletBuilder` - повноцінне вбудоване IDE з підсвіткою синтаксису (`Lexers`), автодоповненням (`Completion`), діагностикою, системою плагінів та запуском (`BuildManager`, `RunManager`).
-  - `OrionBrowser` - браузер із локальними сайтами та акаунтами (`OrionFlow`).
-  - `Terminal` + `CarletShellInterpreter` (`CarletOS/Shell/`) - командний рядок та інтерпретатор скриптів (`if/else/end`, `while`, `for`, змінні `$VAR`, пайпи/команди, ліміт кроків `MaxStepsPerFrame = 2000`).
-  - `Okular` (перегляд документів), `Pinta` (графічний редактор), `Quill` (текстовий редактор), `Talkito` (месенджер), `Calendar`, `Calculator`, `CarletEye`, `CarletPay`, `SystemSettings`, `OnScreenKeyboard`.
-
----
-
-## 6. CarletTouch (телефон гравця)
-
-- Файл: `Assets/Project/Scripts/CarletEcosystem/CarletTouch/Core/CarletTouchManager.cs`.
-- Автономний мобільний пристрій гравця зі збереженням у `PlayerPhoneDirectory` (`Application.persistentDataPath`).
-- Містить модулі (`CarletTouchCameraModule`, `CarletTouchHandsetModule`, `CarletTouchProfileModule`, `CarletTouchStorageModule`) та застосунки (`CarletPay`, `CarletSync`, `IDent`), включно зі скануванням QR-кодів (`CarletQRCodeGenerator`, `CarletQRScanRequest`).
+- File: `Assets/Project/Scripts/CarletEcosystem/CarletOS/Core/CarletOSKernel.cs` (`ICarletSystem`).
+- Central OS coordinator providing access to:
+  - `CarletProgramManager` (`Programs`) - registers and launches `OSProgram` (`GUIProgram`, `CLIProgram`), manages `CarletFileAssociations`.
+  - `CarletOSClipboard` (`Clipboard`) - text, PNG image, and VFS path clipboard (optionally synced with host OS clipboard via `CarletSharedClipboard`).
+  - `CarletSettingsService` (`Settings`) - OS and user preferences (`CarletPreferencesFile`).
+  - `CarletKeyboardManager` (`KeyboardManager`) - keyboard layouts and input capture.
+  - `CarletCompanionManager` - background services (`CAEAudioCompanion`, `CarletSyncCompanion`, `PresenceCompanion`, `TimeSyncCompanion`).
 
 ---
 
-## 7. Особливості для мультиплеєра
+## 4. Virtual Filesystem and Persistence (`CarletOSVFS`, `CarletAccountStore`)
 
-1. **Ізоляція ПК у світі (`CarletMotherboard`)**:
-   - Кожен комп'ютер у сцені має власний екземпляр `CarletMotherboard`, `CarletOSKernel` та `CarletOSVFS`. У мультиплеєрі взаємодія з ПК (`CarletPlayerInteract`) має або блокувати доступ іншим гравцям на час сесії (один активний оператор), або синхронізувати стан живлення/екрана.
-2. **Синхронізація VFS та Carlet Sync**:
-   - `CarletAccountStore` читає й пише файли локально на диску клієнта. Якщо два гравці взаємодіють з одним сюжетним терміналом, стан виконання сценаріїв (`CarletOS/Scenarios`) або події відкриття дверей/активації з ОС мають реплікуватися від хоста.
+- Files: `CarletOSVFS.cs` (`CarletOS/VFS/`) and `CarletAccountStore.cs` (`CarletOS/Core/`).
+- **UNIX-like Directory Tree**:
+  - System directories: `/Applications`, `/bin`, `/dev`, `/etc`, `/lib`, `/Library`, `/sbin`, `/System`, `/Users`, `/usr`, `/var`, `/tmp`.
+  - User homes: `/Users/<username>` with `Desktop`, `Documents`, `Downloads`, `Pictures`, `Music`, `Movies`, `Library`.
+  - Enforces UNIX permissions (`VFSPermissions`, `rwx` bitmasks and file owners).
+- **Two Storage Modes**:
+  1. **Session Machine Disk**: stored in `Application.temporaryCachePath/CarletVFS_Machines/<HardwareID>/fs` (cleaned at startup by `DeleteStaleMachines`). Temporary accounts (`IsTemporaryVFS`) use a throwaway directory.
+  2. **Persistent Carlet Sync Accounts**: stored in `Application.persistentDataPath/CarletVFS/CarletSync/<account>/home` and mounted over `/Users/<account>` (`MountSyncedHomes()`), persisting across all in-game PCs.
+
+---
+
+## 5. Desktop Environment (`CDE`) and Built-in Apps
+
+- **Window Manager (`CDEWindowManager`)**: manages windows (`CDEBaseWindow`), focus, dragging, resizing (`CDEWindowBorderResizer`), and animations (`CDEWindowFadeAnimator`, `Glide`, `Scale`).
+- **Desktop & Taskbar (`CDEDesktop`, `CDETaskbar`, `CDEStartMenu`, `CDEVirtualCursor`)**: renders the desktop, taskbar, calendar flyout, clock, and software cursor.
+- **Apps (`CarletOS/Apps/`)**:
+  - `CarletBuilder` - full in-game IDE with syntax highlighting (`Lexers`), autocomplete (`Completion`), diagnostics, plugin service, and build/run pipeline (`BuildManager`, `RunManager`).
+  - `OrionBrowser` - web browser for local sites and accounts (`OrionFlow`).
+  - `Terminal` + `CarletShellInterpreter` (`CarletOS/Shell/`) - CLI and shell script interpreter (`if/else/end`, `while`, `for`, `$VAR` expansion, commands, capped at `MaxStepsPerFrame = 2000`).
+  - `Okular` (document viewer), `Pinta` (image editor), `Quill` (text editor), `Talkito` (messenger), `Calendar`, `Calculator`, `CarletEye`, `CarletPay`, `SystemSettings`, `OnScreenKeyboard`.
+
+---
+
+## 6. CarletTouch (Player's Phone)
+
+- File: `Assets/Project/Scripts/CarletEcosystem/CarletTouch/Core/CarletTouchManager.cs`.
+- Standalone mobile device persisting data to `PlayerPhoneDirectory` (`Application.persistentDataPath`).
+- Includes modules (`CarletTouchCameraModule`, `CarletTouchHandsetModule`, `CarletTouchProfileModule`, `CarletTouchStorageModule`) and apps (`CarletPay`, `CarletSync`, `IDent`), including QR code scanning (`CarletQRCodeGenerator`, `CarletQRScanRequest`).
+
+---
+
+## 7. Multiplayer Considerations
+
+1. **World PC Isolation (`CarletMotherboard`)**:
+   - Each in-world PC owns its own `CarletMotherboard`, `CarletOSKernel`, and `CarletOSVFS`. In multiplayer, `CarletPlayerInteract` should either lock a PC to one operator at a time or synchronize power/screen state.
+2. **VFS & Scenario Synchronization**:
+   - `CarletAccountStore` reads/writes locally on disk. If players interact with story terminals (`CarletOS/Scenarios`), world-affecting triggers (doors, unlocks) must be replicated from the host.
 3. **CarletTouch**:
-   - Телефон належить локальному гравцю (`PlayerPhoneDirectory`) і в мережевій грі може залишатися суто клієнтським пристроєм (крім спільних транзакцій або QR-подій, якщо такі є в моді).
+   - Belongs to the local player (`PlayerPhoneDirectory`) and can remain client-local except for shared multiplayer events if needed.

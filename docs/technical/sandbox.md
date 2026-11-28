@@ -1,76 +1,75 @@
-# Технічний опис режиму Sandbox
+# Technical Description of Sandbox Mode
 
-**Sandbox** - режим вільної гри з панеллю інструментів (`ToolPanel`), меню спавну об'єктів/ворогів/зброї (`SpawnMenu`), інструментом переміщення об'єктів (`MoveTool`), налаштуваннями світу/гравця та системою вибору локацій.
+**Sandbox** is a free-play mode featuring a tool panel (`ToolPanel`), an object/enemy/weapon spawn menu (`SpawnMenu`), a physics/object manipulation tool (`MoveTool`), a building tool (`BuilderTool`), world/player toggles, and location selection.
 
 ---
 
-## 1. Сцени та вибір локації
+## 1. Scenes and Location Selection
 
-- **Основні сцени**:
+- **Main Scenes**:
   - `Assets/Project/Scenes/Sandbox/Sandbox.unity`
   - `Assets/Project/Scenes/Sandbox/TrainingSpheres/SandboxTrainingSpheres.unity`
-- **Тестування арен Bloodstorm**: у режимі тестування (`BloodstormStaticData.IsTestingLocation == true`) `BloodstormManager` також спавнить префаб `toolPanelPrefab`.
-- **UI вибору локацій**: `Assets/Project/Scripts/UI/Sandbox/` (`SandboxLocationUI.cs`, `SandboxLocationButton.cs`, `SandboxLocationData.cs`).
+- **Bloodstorm Arena Testing**: when `BloodstormStaticData.IsTestingLocation == true`, `BloodstormManager` also instantiates `toolPanelPrefab`.
+- **Location Selection UI**: `Assets/Project/Scripts/UI/Sandbox/` (`SandboxLocationUI.cs`, `SandboxLocationButton.cs`, `SandboxLocationData.cs`).
 
 ---
 
-## 2. Панель інструментів (`ToolPanelManager`)
+## 2. Tool Panel (`ToolPanelManager`)
 
-- Файл: `Assets/Project/Scripts/ToolPanel/Core/ToolPanelManager.cs` (`Daisen.ToolPanel.Core.ToolPanelManager` : `IPausable`).
-- Інтерфейс модулів: `IToolPanelModule` (`Initialize(ToolPanelManager)`, `SetActive(bool)`).
-- При `Awake()` знаходить усі дочірні `IToolPanelModule`, ініціалізує їх і закриває панель (`SetPanelActive(false)`).
-- Реєструється у `PauseManager.Instance` (при паузі автоматично закриває панель `OnPause()`).
-- Перед відкриттям перевіряє `PlayerDependencies.Instance.IsPlayerLocked`. Якщо гравець заблокований (мертвий, у катсцені тощо), панель не відкривається.
+- File: `Assets/Project/Scripts/ToolPanel/Core/ToolPanelManager.cs` (`Daisen.ToolPanel.Core.ToolPanelManager` : `IPausable`).
+- Module interface: `IToolPanelModule` (`Initialize(ToolPanelManager)`, `SetActive(bool)`).
+- In `Awake()`, discovers all child `IToolPanelModule` components, initializes them, and closes the panel (`SetPanelActive(false)`).
+- Registers with `PauseManager.Instance` (closes automatically on `OnPause()`).
+- Before opening, checks `PlayerDependencies.Instance.IsPlayerLocked` (prevents opening while dead or in cutscenes).
 
-### Модулі налаштувань (`Assets/Project/Scripts/ToolPanel/Settings/`)
-- `ToolbarInputModule.cs` - обробка гарячої клавіші відкриття/закриття панелі.
-- `CursorStateModule.cs` - вмикання/вимикання курсора при відкритті панелі.
-- `BlockPlayerModule.cs`, `BlockCameraModule.cs`, `BlockWeaponModule.cs`, `BlockPauseModule.cs` - блокування керування гравцем, камерою, зброєю або паузою.
-- `GodModeModule.cs` - безсмертя (`Health.SetGodModeState`).
-- `FlyModeModule.cs` - режим польоту (`PlayerFlyMode`).
-- `PlayerGhostModeModule.cs` - режим привида (проходження крізь стіни / ігнорування AI).
-- `DisableWeaponTemperatureModule.cs` - вимкнення нагріву зброї.
-- `TimeScaleModule.cs` - зміна швидкості часу (`TimeManager` / `Time.timeScale`).
-- `AIToggleModule.cs`, `BlockAIMovementModule.cs` - глобальне ввімкнення/вимкнення AI та руху ворогів.
-- `KillEnemiesModule.cs`, `KillPlayerModule.cs`, `KillSpawnedObjectsModule.cs` - швидке знищення ворогів, гравця або заспавнених об'єктів.
-- `RebuildNavMeshModule.cs` - перебудова NavMesh у реальному часі.
+### Settings Modules (`Assets/Project/Scripts/ToolPanel/Settings/`)
+- `ToolbarInputModule.cs` - hotkey toggle handling.
+- `CursorStateModule.cs` - cursor visibility management.
+- `BlockPlayerModule.cs`, `BlockCameraModule.cs`, `BlockWeaponModule.cs`, `BlockPauseModule.cs` - input/control blockers.
+- `GodModeModule.cs` - invulnerability (`Health.SetGodModeState`).
+- `FlyModeModule.cs` - flight mode (`PlayerFlyMode`).
+- `PlayerGhostModeModule.cs` - noclip/ghost mode.
+- `DisableWeaponTemperatureModule.cs` - disables weapon overheating.
+- `TimeScaleModule.cs` - time scale slider (`TimeManager` / `Time.timeScale`).
+- `AIToggleModule.cs`, `BlockAIMovementModule.cs` - global AI and movement toggles.
+- `KillEnemiesModule.cs`, `KillPlayerModule.cs`, `KillSpawnedObjectsModule.cs` - quick entity cleanup.
+- `RebuildNavMeshModule.cs` - runtime NavMesh rebuild.
 
 ---
 
-## 3. Меню спавну (`SpawnMenu`)
+## 3. Spawn Menu (`SpawnMenu`)
 
-- Директорія: `Assets/Project/Scripts/ToolPanel/SpawnMenu/`.
-- **Дані**:
-  - `SpawnCategoryData` (`Data/SpawnCategoryData.cs`) - категорія спавну (наприклад, Патаморфи, пропси, зброя) зі списком `SpawnItemData`.
+- Directory: `Assets/Project/Scripts/ToolPanel/SpawnMenu/`.
+- **Data**:
+  - `SpawnCategoryData` (`Data/SpawnCategoryData.cs`) - spawn category containing `SpawnItemData[]`.
   - `SpawnItemData` (`Data/SpawnItemData.cs`) - `ItemName`, `Icon`, `Prefab`.
-  - `SpawnedObjectsTracker` (`Data/SpawnedObjectsTracker.cs`) - статичний трекер усіх заспавнених у сесії об'єктів (очищується у `SpawnMenuUI.OnDestroy()`, використовується `KillSpawnedObjectsModule`).
-- **UI та позиціонування**:
-  - `SpawnMenuUI` (`UI/SpawnMenuUI.cs` : `IToolPanelModule`): генерує кнопки категорій (`SpawnCategoryButton`) та предметів (`SpawnItemButton`), підтримує пам'ять фокусу для геймпада (`UIPanelFocusMemory`).
-  - При затисканні AltShoot (`InputManager.Instance.IsPressedAltShooting()`) ховає курсор і дозволяє переміщувати точку спавну (`SpawnVisualizerModule.CurrentSpawnPosition`) рухом миші/стика по площині камери з рейкастом до землі.
-  - `SpawnVisualizerModule` (`UI/SpawnVisualizerModule.cs`): візуалізує прев'ю місця спавну (`CurrentSpawnPosition`, `CurrentSpawnNormal`, `HasValidHit`).
-  - `SpawnItemButton` (`UI/SpawnItemButton.cs`): інстанціює `itemData.Prefab`, реєструє в `SpawnedObjectsTracker` і вирівнює позицію за `SpawnPivot` (або за нижньою межею `Collider.bounds`, щоб об'єкт не провалювався під підлогу).
+  - `SpawnedObjectsTracker` (`Data/SpawnedObjectsTracker.cs`) - static tracker of spawned objects (cleared in `SpawnMenuUI.OnDestroy()`, used by `KillSpawnedObjectsModule`).
+- **UI & Placement**:
+  - `SpawnMenuUI` (`UI/SpawnMenuUI.cs` : `IToolPanelModule`): populates `SpawnCategoryButton` and `SpawnItemButton` grids, preserves gamepad focus via `UIPanelFocusMemory`.
+  - Holding AltShoot (`InputManager.Instance.IsPressedAltShooting()`) hides the cursor and moves `SpawnVisualizerModule.CurrentSpawnPosition` along the camera plane with downward ground raycasting.
+  - `SpawnVisualizerModule` (`UI/SpawnVisualizerModule.cs`): renders the placement preview (`CurrentSpawnPosition`, `CurrentSpawnNormal`, `HasValidHit`).
+  - `SpawnItemButton` (`UI/SpawnItemButton.cs`): instantiates `itemData.Prefab`, registers it in `SpawnedObjectsTracker`, and aligns it using `SpawnPivot` (or `Collider.bounds` lowest point along the surface normal).
 
 ---
 
-## 4. Інструмент переміщення (`MoveTool`)
+## 4. Manipulation & Building Tools (`MoveTool`, `BuilderTool`)
 
-- Файл: `Assets/Project/Scripts/Level/MoveTool/MoveTool.cs` (`Daisen.Level.MoveTool.MoveTool` : `BaseWeapon`).
-- Реалізований як зброя гравця (`CanBeAutoSwapped => false`).
-- **Механіка роботи**:
-  - **Захоплення (`TryGrab`)**: пускає рейкаст із камери (`PlayerDependencies.Instance.FPSCamera.WorldCamera`) на відстань `maxGrabDistance` (50м). Ігнорує об'єкти з `MoveToolIgnore` або `IMovingPlatform`. Може захоплювати `Rigidbody` (включно з ієрархією `Joint`-ів через `CollectBodies`) або `EditableBlock`.
-  - **Переміщення (`FixedUpdate` / `OnUpdate`)**: для `Rigidbody` вимикає гравітацію, ставить високий демпінг (`5f`) і задає `linearVelocity` до цільової точки перед камерою. Колесо миші змінює `_currentGrabDistance` (`minGrabDistance..maxGrabDistance`).
-  - **Заморожування**: натискання AltShoot (`FreezeAndRelease`) фіксує об'єкт у просторі (kinematic/заморожений стан).
+- **`MoveTool`** (`Assets/Project/Scripts/Level/MoveTool/MoveTool.cs` : `BaseWeapon`, `CanBeAutoSwapped => false`):
+  - **Grab (`TryGrab`)**: raycasts from `PlayerDependencies.Instance.FPSCamera.WorldCamera` up to `maxGrabDistance` (50m), ignoring `MoveToolIgnore` and `IMovingPlatform`. Grabs `Rigidbody` hierarchies (including `Joint` chains via `CollectBodies`) or `EditableBlock`.
+  - **Move (`FixedUpdate` / `OnUpdate`)**: disables gravity on grabbed rigidbodies, sets damping to `5f`, and drives `linearVelocity` toward the target point in front of the camera. Mouse wheel adjusts `_currentGrabDistance` (`minGrabDistance..maxGrabDistance`).
+  - **Freeze**: AltShoot (`FreezeAndRelease`) freezes the object in place.
+- **`BuilderTool`** (`Assets/Project/Scripts/Level/Builder/BuilderTool.cs` : `BaseWeapon`): grid-snapped spawning, deletion, and face extrusion of `EditableBlock` structures (see [world-and-services.md](file:///d:/UnityProjects/Daisen/docs/technical/world-and-services.md)).
 
 ---
 
-## 5. Особливості для мультиплеєра
+## 5. Multiplayer Considerations
 
-1. **Мережевий спавн через `SpawnItemButton`**:
-   - Зараз `SpawnItemButton` викликає локальний `Instantiate(itemData.Prefab, ...)`. У мультиплеєрі кнопка має надсилати запит на хост/сервер (наприклад, `SpawnItemRpc(categoryId, itemId, position, normal)`), щоб заспавнений ворог або проп з'явився у всіх гравців і мав `NetworkObject`.
-2. **`ToolPanel` права доступу**:
-   - Налаштування світу (`TimeScaleModule`, `AIToggleModule`, `KillEnemiesModule`, `RebuildNavMeshModule`) впливають на всю сцену. Їх потрібно або обмежити тільки для хоста, або синхронізувати як глобальні команди сервера.
-   - Локальні налаштування (`FlyModeModule`, `GodModeModule`, `PlayerGhostModeModule`) мають застосовуватись лише до конкретного гравця.
-3. **`MoveTool` у мережі**:
-   - `MoveTool` напряму змінює `Rigidbody.linearVelocity` та `transform.position` захоплених об'єктів. Для мультиплеєра захоплення має передавати тимчасове володіння (ownership) мережевим об'єктом гравцю або виконуватись на стороні хоста.
-4. **Спільний `SpawnedObjectsTracker`**:
-   - Статичний список заспавнених об'єктів має підтримуватись на сервері, щоб `KillSpawnedObjectsModule` коректно деспавнив мережеві об'єкти.
+1. **Networked Spawning via `SpawnItemButton`**:
+   - `SpawnItemButton` calls local `Instantiate(itemData.Prefab, ...)`. In multiplayer, it must send a spawn request to the host/server so spawned enemies/props have `NetworkObject`s and appear for all players.
+2. **`ToolPanel` Permissions**:
+   - World-wide modules (`TimeScaleModule`, `AIToggleModule`, `KillEnemiesModule`, `RebuildNavMeshModule`) affect the entire session and should be host-only or server-synchronized.
+   - Per-player modules (`FlyModeModule`, `GodModeModule`, `PlayerGhostModeModule`) should apply only to the requesting player.
+3. **`MoveTool` & `BuilderTool` Authority**:
+   - `MoveTool` directly sets `Rigidbody.linearVelocity` and `transform.position`. Grabbing should transfer temporary network ownership to the grabbing player or run on the host.
+4. **Shared `SpawnedObjectsTracker`**:
+   - The spawned objects list should be maintained server-side so `KillSpawnedObjectsModule` cleanly despawns networked objects.

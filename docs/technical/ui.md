@@ -1,99 +1,99 @@
-# Технічний опис системи UI
+# Technical Description of the UI System
 
-Документ описує архітектуру інтерфейсу користувача в **Daisen**: технології рендерингу, навігацію, HUD гравця, меню паузи, систему хінтів, трекованих барів, адаптацію під геймпад/клавіатуру та прив'язки до систем гри.
-
----
-
-## 1. Технології та базові утиліти
-
-- **Основний фреймворк**: Unity uGUI (`com.unity.ugui`) + `TextMeshPro` + `DTT.ProceduralUI` (процедурні закруглені прямокутники/градієнти). Також у проєкті є папка `Assets/UI Toolkit`.
-- **Анімації UI**: побудовані на `PrimeTween` та наборі модульних компонентів в `Assets/Project/Scripts/UI/Animation/` (`CanvasGroupAlpha`, `GraphicsAlpha`, `GraphicsPosition`, `GraphicsScale`, `GraphicsShake`, `TweenChainController`, `TweenGroupController`, `HackerTextEffect`, `UIBayerDitherEffect` тощо).
-- **Локалізація**: `com.unity.localization` (динамічне оновлення при зміні `LocalizationSettings.SelectedLocaleChanged`).
-- **Аудіо UI**: `UISfxManager` та `UISFXUser` (`Assets/Project/Scripts/Managers/UI/`).
-- **Переходи між сценами**: `DiamondTransition`, `PanelFlipTransition`, `TileTransitionBase` (`Assets/Project/Scripts/UI/Transition/`) та `LoadSceneUI`.
+This document covers the UI architecture in **Daisen**: rendering technologies, navigation, player HUD, pause menu, hint system, tracked bars, gamepad/keyboard adaptation, and bindings to game systems.
 
 ---
 
-## 2. Пауза та керування курсором (`PauseUI`)
+## 1. Technologies and Base Utilities
 
-- Файл: `Assets/Project/Scripts/UI/PauseUI.cs`.
-- Підписується на події `PauseManager.Instance.OnPauseEvent` та `OnUnPauseEvent`.
-- При паузі активує `pauseObject` і викликає `UIStaticUtils.SetCursorState(true)` (який делегує в `InputManager.Instance.ShowCursor()`). При знятті паузи ховає меню і курсор.
-- `PlayerPauseInput` (`Assets/Project/Scripts/Player/PlayerPauseInput.cs`) слухає клавішу паузи.
+- **Core Framework**: Unity uGUI (`com.unity.ugui`) + `TextMeshPro` + `DTT.ProceduralUI` (procedural rounded shapes/gradients). `Assets/UI Toolkit` is also present.
+- **UI Animations**: built on `PrimeTween` and modular animation components in `Assets/Project/Scripts/UI/Animation/` (`CanvasGroupAlpha`, `GraphicsAlpha`, `GraphicsPosition`, `GraphicsScale`, `GraphicsShake`, `TweenChainController`, `TweenGroupController`, `HackerTextEffect`, `UIBayerDitherEffect`, etc.).
+- **Localization**: `com.unity.localization` (reacts dynamically to `LocalizationSettings.SelectedLocaleChanged`).
+- **UI Audio**: `UISfxManager` and `UISFXUser` (`Assets/Project/Scripts/Managers/UI/`).
+- **Scene Transitions**: `DiamondTransition`, `PanelFlipTransition`, `TileTransitionBase` (`Assets/Project/Scripts/UI/Transition/`) and `LoadSceneUI`.
 
 ---
 
-## 3. Ігровий HUD (`Assets/Project/Scripts/UI/`)
+## 2. Pause and Cursor Control (`PauseUI`)
 
-### Здоров'я та ефекти екрану
+- File: `Assets/Project/Scripts/UI/PauseUI.cs`.
+- Subscribes to `PauseManager.Instance.OnPauseEvent` and `OnUnPauseEvent`.
+- On pause, activates `pauseObject` and calls `UIStaticUtils.SetCursorState(true)` (which delegates to `InputManager.Instance.ShowCursor()`). On unpause, hides the menu and locks the cursor.
+- `PlayerPauseInput` (`Assets/Project/Scripts/Player/PlayerPauseInput.cs`) listens for the pause input action.
+
+---
+
+## 3. Gameplay HUD (`Assets/Project/Scripts/UI/`)
+
+### Health and Screen Effects
 - `PlayerHealthUI` (`PlayerHealthUI.cs` : `IConfigurable`):
-  - Прив'язаний до `PlayerHealth` (серіалізоване поле). Оновлює `ProgressBar` (`healthSlider`), `TMP_Text` (`healthText`) та `DynamicIconUI` (звичайна, пошкоджена, критична іконки з тряскою при `CurrentHealth <= CryticalHealth`).
-  - Підтримує формати відображення з конфігу (`ConfigKeyConstant.HealthDisplayType`: приховано, `ValueAndMax`, `Percentage0To100`, `Percentage100To0`).
-- `HealControllerUI` (`HealControllerUI.cs`) та `HealOnScreen` (`HealOnScreen.cs`): відображають заряд лікування та екранний ефект лікування.
-- `BloodOnScreen` (`BloodOnScreen.cs`), `BloodSplatterUI` (`BloodSplatterUI.cs`), `DamageIndicatorSystem` (`DamageIndicatorSystem.cs`), `DeathScreenEyelids` (`DeathScreenEyelids.cs`): індикація урону, напрямку атаки та смерті.
+  - Bound to a serialized `PlayerHealth` reference. Updates `ProgressBar` (`healthSlider`), `TMP_Text` (`healthText`), and `DynamicIconUI` (normal, damaged, critical icons with shake when `CurrentHealth <= CryticalHealth`).
+  - Supports display formats from `ConfigKeyConstant.HealthDisplayType` (hidden, `ValueAndMax`, `Percentage0To100`, `Percentage100To0`).
+- `HealControllerUI` (`HealControllerUI.cs`) and `HealOnScreen` (`HealOnScreen.cs`): heal charge indicator and screen healing effect.
+- `BloodOnScreen` (`BloodOnScreen.cs`), `BloodSplatterUI` (`BloodSplatterUI.cs`), `DamageIndicatorSystem` (`DamageIndicatorSystem.cs`), `DeathScreenEyelids` (`DeathScreenEyelids.cs`): damage feedback, directional indicators, and death screen.
 
-### Зброя, приціл та інвентар
+### Weapons, Crosshair, and Inventory
 - `WeaponHud` (`Weapon/WeaponHud.cs` : `IConfigurable`):
-  - Підписується на `PlayerDependencies.Instance.WeaponInventory.OnChangeWeaponEvent`.
-  - У `LateUpdate()` читає `WeaponTemperature.CurrentTemperature` та оновлює `ProgressBar` + текст (`ConfigKeyConstant.AmmoDisplayType`).
+  - Subscribes to `PlayerDependencies.Instance.WeaponInventory.OnChangeWeaponEvent`.
+  - In `LateUpdate()`, reads `WeaponTemperature.CurrentTemperature` and updates `ProgressBar` + text (`ConfigKeyConstant.AmmoDisplayType`).
 - `WeaponInventoryHud` (`Weapon/WeaponInventoryHud.cs` : `IConfigurable`):
-  - Відображає слоти зброї (`WeaponInventoryHudElement[]`).
-  - Підтримує 3 режими з конфігу (`ConfigKeyConstant.WeaponInventoryMode`): `Hide`, `Show`, `Auto` (автоматично ховається після `showCooldown` / `initialShowCooldown`).
-- `Crosshair` (`Weapon/Crosshair.cs`) та `HitMark` (`Weapon/HitMark.cs`): приціл і маркер влучання.
-- `OverheatUIText` (`Weapon/OverheatUIText.cs`), `WeaponTemperatureUI` (`Weapon/WeaponTemperatureUI.cs`): індикація перегріву.
-- `WeaponLoadoutUI` (`Weapon/WeaponLoadout/WeaponLoadoutUI.cs`): екран вибору лоадауту зброї.
+  - Displays weapon slots (`WeaponInventoryHudElement[]`).
+  - Supports 3 modes via `ConfigKeyConstant.WeaponInventoryMode`: `Hide`, `Show`, `Auto` (auto-hides after `showCooldown` / `initialShowCooldown`).
+- `Crosshair` (`Weapon/Crosshair.cs`) and `HitMark` (`Weapon/HitMark.cs`): dynamic crosshair and hit markers.
+- `OverheatUIText` (`Weapon/OverheatUIText.cs`), `WeaponTemperatureUI` (`Weapon/WeaponTemperatureUI.cs`): overheat indicators.
+- `WeaponLoadoutUI` (`Weapon/WeaponLoadout/WeaponLoadoutUI.cs`): loadout selection screen.
 
-### Інші елементи HUD
-- `SlideStaminaUI` (`Slide/SlideStaminaUI.cs`) та `PlayerSpeedUI` (`PlayerSpeedUI.cs`): стаміна підкату та спідометр гравця.
-- `ObjectiveHUD` (`Objective/ObjectiveHUD.cs`) та `ObjectiveLineHUD`: поточні цілі місії.
-- `InteractTipHUD` (`InteractTipHUD.cs`): підказка інтерактиву (`InteractRaycast`).
-- `CutsceneSkipHUD` (`CutsceneSkipHUD.cs`): пропуск катсцен `HonamiDirector`.
-
----
-
-## 4. Трековані прогрес-бари (`TrackedBarManager`)
-
-- Файл: `Assets/Project/Scripts/UI/TrackedBar/TrackedBarManager.cs`.
-- Сценний синглтон з пулом `TrackedBarUI[]` (розмір пулу `poolSize = 4`).
-- Будь-яка ціль, що реалізує `ITrackedBarTarget`, може зареєструватись через `TrackedBarManager.Instance.Register(target)` (наприклад, боси, завантаження в `CentralLoader`, події).
+### Other HUD Elements
+- `SlideStaminaUI` (`Slide/SlideStaminaUI.cs`) and `PlayerSpeedUI` (`PlayerSpeedUI.cs`): slide stamina and speedometer.
+- `ObjectiveHUD` (`Objective/ObjectiveHUD.cs`) and `ObjectiveLineHUD`: mission objectives.
+- `InteractTipHUD` (`InteractTipHUD.cs`): interaction prompt (`InteractRaycast`).
+- `CutsceneSkipHUD` (`CutsceneSkipHUD.cs`): `HonamiDirector` cutscene skip prompt.
 
 ---
 
-## 5. Система хінтів та інформація про ворогів
+## 4. Tracked Progress Bars (`TrackedBarManager`)
 
-- **Хінти (`UI/Hints/`)**: `HintUI`, `HintDataSO`, `HintTrigger`, `HintZoneTrigger`, `HintModule`, `WeaponOverheatHintModule`.
-- **Інформація про ворогів (`UI/EnemyInfo/`)**: інтерактивні картки/сканер ворогів (`EnemyInfo`).
-- **Модальні вікна (`UI/WindowMessage/`)**: `WindowMessageUI`, `WindowMessageDataSO`.
+- File: `Assets/Project/Scripts/UI/TrackedBar/TrackedBarManager.cs`.
+- Scene singleton managing a pool of `TrackedBarUI[]` (`poolSize = 4`).
+- Any `ITrackedBarTarget` can register via `TrackedBarManager.Instance.Register(target)` (used by bosses, `CentralLoader`, events, etc.).
 
 ---
 
-## 6. Навігація, геймпад та індикатори вводу
+## 5. Hints and Enemy Info
 
-- **Селектор і фокус**:
+- **Hints (`UI/Hints/`)**: `HintUI`, `HintDataSO`, `HintTrigger`, `HintZoneTrigger`, `HintModule`, `WeaponOverheatHintModule`.
+- **Enemy Info (`UI/EnemyInfo/`)**: enemy info cards/scanner (`EnemyInfo`).
+- **Window Messages (`UI/WindowMessage/`)**: `WindowMessageUI`, `WindowMessageDataSO`.
+
+---
+
+## 6. Navigation, Gamepad, and Input Prompts
+
+- **Selection & Focus**:
   - `SelectManager` (`UI/Selector/SelectManager.cs`), `CustomSelectable`, `DefaultSelectObject`, `UIPanelFocusMemory`, `EventSystemMemory`.
-  - `GamepadInteractableController`, `GamepadScrollController`, `SmartScrollToSelected`, `SliderGamepadHelper` - забезпечують повну навігацію з геймпада.
-- **Динамічні іконки клавіш (`UI/Input/`)**:
-  - `InputIconUI`, `AciveByInputType`, `KeyboardIcons`, `GamepadIcons` (автоматично підставляють іконки для Клавіатури/Миші, Xbox, PS4, PS5, Steam Deck, Switch згідно з `InputManager.Instance.CurrentControls` та `GetAutoDetectedGamepadStyle()`).
+  - `GamepadInteractableController`, `GamepadScrollController`, `SmartScrollToSelected`, `SliderGamepadHelper` provide full gamepad navigation.
+- **Dynamic Input Icons (`UI/Input/`)**:
+  - `InputIconUI`, `AciveByInputType`, `KeyboardIcons`, `GamepadIcons` (automatically swap prompts for Keyboard/Mouse, Xbox, PS4, PS5, Steam Deck, Switch using `InputManager.Instance.CurrentControls` and `GetAutoDetectedGamepadStyle()`).
 
 ---
 
-## 7. Спеціалізовані екрани
+## 7. Specialized Screens
 
-- **Головне меню (`UI/MainMenu/`)**: `MainMenuSlogan`, `DidYouKnowUI`, `TriangleGridCursorEffect`, `IdleCanvasGroupFade`.
-- **Магазин (`UI/Shop/`)**: `WeaponShopUI`, `CurrencyUI`, `CurrencyWallet`, `ShopUIButtton`.
-- **Лідерборди (`UI/Leaderboard/`)**: `LeaderboardUIManager`, `LeaderboardEntryUI`.
+- **Main Menu (`UI/MainMenu/`)**: `MainMenuSlogan`, `DidYouKnowUI`, `TriangleGridCursorEffect`, `IdleCanvasGroupFade`.
+- **Shop (`UI/Shop/`)**: `WeaponShopUI`, `CurrencyUI`, `CurrencyWallet`, `ShopUIButtton`.
+- **Leaderboards (`UI/Leaderboard/`)**: `LeaderboardUIManager`, `LeaderboardEntryUI`.
 - **Bloodstorm (`UI/Bloodstorm/`)**: `BloodstormUI`, `BloodstormArenaUI`, `BloodstormStartWaveButton`, `BloodstormHeatResistanceUI`, `AlbumUIBloodstorm`.
 - **Training Sphere (`UI/TrainingSphere/`)**: `TrainingCategoryUIManager`, `TrainingLevelTreeView`, `TrainingLevelStatsView`, `TrainingCategoryCompletedScreen`.
-- **Налаштування (`UI/Config/`)**: прив'язка до `SettingsManager` та `IConfigurable`.
+- **Settings (`UI/Config/`)**: bound to `SettingsManager` and `IConfigurable`.
 
 ---
 
-## 8. Особливості для мультиплеєра
+## 8. Multiplayer Considerations
 
-1. **Прив'язка HUD до локального гравця**:
-   - `WeaponHud`, `WeaponInventoryHud` читають `PlayerDependencies.Instance.WeaponInventory`, а `PlayerHealthUI` отримує `PlayerHealth` через інспектор.
-   - У мультиплеєрі HUD повинен ініціалізуватися тільки після спавну **LocalPlayer** і прив'язуватися до його компонентів (ігноруючи віддалених гравців).
-2. **Мережеві HUD-елементи (додатково для моду)**:
-   - Для кооперативу знадобиться додатковий UI: список підключених гравців, індикатори здоров'я тіммейтів, нікнейми над головами гравців у світі (world-space UI) та екран очікування/лобі.
-3. **Пауза (`PauseUI`)**:
-   - Відкриття `PauseUI` у мережевій грі має відкривати оверлей меню без зупинки `Time.timeScale = 0f` (інакше симуляція клієнта розійдеться з сервером), а лише блокувати локальний ввід гравця (`PlayerController` / `FPSCamera`) та показувати курсор.
+1. **Binding HUD to the Local Player**:
+   - `WeaponHud` and `WeaponInventoryHud` read `PlayerDependencies.Instance.WeaponInventory`, and `PlayerHealthUI` uses an inspector reference to `PlayerHealth`.
+   - In multiplayer, HUD initialization must wait for **LocalPlayer** spawn and bind strictly to the local player's components.
+2. **Additional Multiplayer UI**:
+   - Co-op mods will need lobby/connection UI, teammate health/status widgets, and world-space player nameplates.
+3. **Pause (`PauseUI`)**:
+   - Opening `PauseUI` in multiplayer must show the menu overlay without setting `Time.timeScale = 0f` (which would desync simulation), instead locking local player input (`PlayerController` / `FPSCamera`) and showing the cursor.
