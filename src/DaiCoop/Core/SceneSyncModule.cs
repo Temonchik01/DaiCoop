@@ -148,19 +148,24 @@ internal sealed class SceneSyncModule : ICoopModule
             || scene == "Disclaimer" || scene == "SplashScreen" || scene == "TrainingSphereEndScreen")
             return;
 
+        // OnPartnerJoined resets Session.BloodstormManager, so re-resolve it from the active arena scene.
+        if (_session.BloodstormManager == null && scene != "BloodstormHUB")
+            _session.BloodstormManager = UnityEngine.Object.FindObjectOfType<BloodstormManager>();
+
         if (_session.BloodstormManager != null && scene != "BloodstormHUB")
         {
             if (_session.SessionScene == null)
             {
                 _session.SessionScene = scene;
-                _hostStartWave = _readHostStartWave();
+                int currentWave = _session.BloodstormManager.CurrentWave;
+                _hostStartWave = currentWave > 0 ? currentWave : _readHostStartWave();
             }
-            Plugin.Log.LogInfo($"[COOP SCENE] Syncing joining guest to Bloodstorm {scene}, startWave={_hostStartWave}");
+            CoopLog.Info("SCENE", $"Syncing joining guest to Bloodstorm {scene}, startWave={_hostStartWave}");
             _session.SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
             return;
         }
 
-        Plugin.Log.LogInfo($"[COOP SCENE] Syncing joining guest to host scene {scene}");
+        CoopLog.Info("SCENE", $"Syncing joining guest to host scene {scene}");
         _session.SendPeer(CoopMessage.HostScene, true, w => w.Write(scene));
     }
 
@@ -234,14 +239,21 @@ internal sealed class SceneSyncModule : ICoopModule
         }
 
         if (category == null) return;
-        if (ProfileSystem.CurrentCategoryName == category && !string.IsNullOrWhiteSpace(ProfileSystem.CurrentProfileName))
-            return;
+        try
+        {
+            if (ProfileSystem.CurrentCategoryName == category && !string.IsNullOrWhiteSpace(ProfileSystem.CurrentProfileName))
+                return;
 
-        ProfileSystem.SetCategory(category);
-        string profile = DifficultyStatic.CurrentDifficulty.ToString();
-        if (string.IsNullOrWhiteSpace(profile)) profile = "Normal";
-        ProfileSystem.SetProfile(profile);
-        Plugin.Log.LogInfo($"[COOP SAVE] Active profile set to {ProfileSystem.CurrentCategoryName}/{ProfileSystem.CurrentProfileName}");
+            ProfileSystem.SetCategory(category);
+            string profile = DifficultyStatic.CurrentDifficulty.ToString();
+            if (string.IsNullOrWhiteSpace(profile)) profile = "Normal";
+            ProfileSystem.SetProfile(profile);
+            CoopLog.Info("SCENE", $"Active save profile set to {ProfileSystem.CurrentCategoryName}/{ProfileSystem.CurrentProfileName}");
+        }
+        catch (Exception ex)
+        {
+            CoopLog.Warn("SCENE", $"EnsureProfileForScene('{scene}') failed: {ex.Message}");
+        }
     }
 
     private void WriteScenePrepare(BinaryWriter w)
@@ -269,12 +281,14 @@ internal sealed class SceneSyncModule : ICoopModule
     private void StartGuestScene(string scene)
     {
         _pendingGuestScene = null;
+        _hubTransitionPending = true;
         EnsureProfileForScene(scene, forceBloodstorm: true);
         var ui = UnityEngine.Object.FindObjectOfType<BloodstormArenaUI>()?.loadSceneUI
             ?? UnityEngine.Object.FindObjectOfType<LoadSceneUI>();
         _session.SessionScene = scene;
         SceneLoading.sceneToLoad = scene;
         _session.StatusText = $"Завантаження {scene}";
+        CoopLog.Info("SCENE", $"Guest starting Bloodstorm scene {scene} (via {(ui != null ? "LoadSceneUI" : "SceneManager")})");
         if (ui != null)
             ui.LoadSceneByString("SceneLoader");
         else
@@ -312,7 +326,12 @@ internal sealed class SceneSyncModule : ICoopModule
     }
 
     public void OnLateTick(float dt) { }
-    public void OnSceneChanged(string oldScene, string newScene) { }
+
+    public void OnSceneChanged(string oldScene, string newScene)
+    {
+        if (newScene != "SceneLoader" && newScene != "BloodstormHUB")
+            _hubTransitionPending = false;
+    }
 
     public void OnSessionReset()
     {

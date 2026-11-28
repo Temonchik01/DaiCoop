@@ -331,6 +331,7 @@ public sealed class CoopManager : MonoBehaviour
                             Session.SendPeer(CoopMessage.Hello, true);
                             Session.StatusText = $"P2P з {Session.PartnerName} готовий";
                             CoopLog.Info("SESSION", $"P2P connected to {Session.PartnerName} ({Session.PartnerSteamId.m_SteamID}), protocol v{CoopTransport.Version}");
+                            if (Session.IsHost) SceneSync.SendHostCurrentScene();
                         }
                         continue;
                     }

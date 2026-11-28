@@ -144,7 +144,7 @@ internal sealed class SandboxSpawnModule : ICoopModule
         var entity = _entities.FindEntityForTransform(interactable.transform);
         if (entity == null || entity.Dead) return;
 
-        Plugin.Log.LogInfo($"[COOP SANDBOX] Despawning picked-up entity {entity.Kind} netId={entity.NetId}");
+        CoopLog.Info("SANDBOX", $"Despawning picked-up entity {entity.Kind} netId={entity.NetId}");
         _entities.DespawnEntity(entity.NetId, broadcast: true);
     }
 

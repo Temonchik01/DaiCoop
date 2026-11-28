@@ -53,6 +53,7 @@ internal sealed class PlayerSyncModule : ICoopModule
     private bool _prevLocalDead;
     private string _prevLocalWeapon = string.Empty;
     private float _prevTimeScale = 1f;
+    private float _localActionPollTimer;
 
     private bool _remoteStateInit;
     private bool _prevRemoteSit;
@@ -146,6 +147,10 @@ internal sealed class PlayerSyncModule : ICoopModule
             _localStateInit = false;
             return;
         }
+
+        _localActionPollTimer += Time.unscaledDeltaTime;
+        if (_localStateInit && _localActionPollTimer < 0.1f) return;
+        _localActionPollTimer = 0f;
 
         bool sit = p.IsSit;
         bool run = p.IsRunning;
