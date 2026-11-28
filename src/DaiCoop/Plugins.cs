@@ -14,6 +14,7 @@ using Daisen.Weapon;
 using Daisen.Services;
 using Daisen.UI;
 using Daisen.Level;
+using Daisen.Level.MoveTool;
 using Daisen.Enemy;
 using Daisen.AI;
 using Daisen.Service;
@@ -34,7 +35,7 @@ namespace DaiCoop;
 [BepInPlugin("inter360.daisen.coop", "Daisen Coop", Version)]
 public class Plugin : BasePlugin
 {
-    internal const string Version = "0.16.0";
+    internal const string Version = "0.16.1";
     internal static new ManualLogSource Log;
 
     public override void Load()
@@ -129,6 +130,16 @@ public static class CoopInfantryAnimationPatch
     {
         try { CoopManager.Instance?.OnGuestAnimationLateUpdate(__instance); }
         catch (Exception ex) { Plugin.Log.LogWarning($"[COOP ANIM] Infantryman: {ex.Message}"); }
+    }
+}
+
+[HarmonyPatch(typeof(HumanMannequinAnimation), nameof(HumanMannequinAnimation.LateUpdate))]
+public static class CoopMannequinAnimationPatch
+{
+    public static void Postfix(HumanMannequinAnimation __instance)
+    {
+        try { CoopManager.Instance?.OnGuestAnimationLateUpdate(__instance); }
+        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP ANIM] Mannequin: {ex.Message}"); }
     }
 }
 
@@ -569,11 +580,21 @@ public class CoopManager : MonoBehaviour
     private int _guestOriginalStartWave = -1;
     private float _flashlightSearchAt;
     private readonly Dictionary<string, float> _hubPowerRequestAt = new();
+    private readonly Dictionary<int, GameObject> _sandboxObjects = new();
+    private readonly Dictionary<IntPtr, int> _sandboxObjectIds = new();
+    private readonly Dictionary<int, (Vector3 Pos, Quaternion Rot, Vector3 Vel, bool RemoteGrabbed, float UpdatedAt, bool WasKinematic)> _sandboxObjectTargets = new();
+    private readonly Dictionary<int, (Vector3 Pos, Quaternion Rot)> _sandboxLastSentPose = new();
+    private int _nextSandboxObjectId;
+    private float _sandboxSyncTimer;
+    private float _moveToolSyncTimer;
+    private MoveTool _localMoveTool;
+    private float _moveToolSearchAt;
+    private int _lastGrabbedSandboxId = -1;
 
     // Guests run their own local copy of each hub computer; the host only mirrors power state.
     private static readonly bool GuestMayUseHubComputers = true;
 
-    private const string LobbyFilterKey = "daicoop_v22";
+    private const string LobbyFilterKey = "daicoop_v23";
     private const string LobbyFilterVal = "active";
 
     private Callback<LobbyCreated_t> _lobbyCreatedCb;
@@ -686,6 +707,7 @@ public class CoopManager : MonoBehaviour
                     LogEnemyLayout();
                     SendBoundEnemyState();
                     UpdateEnemyTargets();
+                    SyncSandboxObjects();
                     UpdateTrainingTransition();
                     SyncHubState();
                 }
@@ -768,6 +790,7 @@ public class CoopManager : MonoBehaviour
                     transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.Euler(0f, binding.TargetYaw, 0f), Mathf.Clamp01(Time.deltaTime * 16f));
                 }
             }
+            InterpolateSandboxObjects(Time.deltaTime);
         }
         catch (Exception ex)
         {
@@ -1326,15 +1349,12 @@ public class CoopManager : MonoBehaviour
                     || (trainingScene == "MainMenu" && _currentSceneName == "BloodstormHUB");
                 if (_trainingTarget == null && !allowedFreeStart
                     && !IsTrainingContext(_currentSceneName) && !IsSandboxScene(_currentSceneName)) break;
-                if (_trainingTarget != trainingScene)
+                // Always follow the host's latest scene immediately instead of queuing stale intermediate menus.
+                _trainingSceneQueue.Clear();
+                if (_trainingTarget != trainingScene || _currentSceneName != trainingScene)
                 {
-                    if (_trainingTarget == null)
-                    {
-                        _trainingTarget = trainingScene;
-                        _trainingNextAttemptAt = 0f;
-                    }
-                    else if (_trainingSceneQueue.Count == 0 || _trainingSceneQueue.Peek() != trainingScene)
-                        _trainingSceneQueue.Enqueue(trainingScene);
+                    _trainingTarget = trainingScene;
+                    _trainingNextAttemptAt = 0f;
                     Plugin.Log.LogInfo($"[COOP TRAINING] Host selected {trainingScene}");
                 }
                 break;
@@ -1447,6 +1467,9 @@ public class CoopManager : MonoBehaviour
             case CoopMessage.SandboxSpawn:
                 HandleSandboxSpawn(reader);
                 break;
+            case CoopMessage.SandboxObjectState:
+                ApplySandboxObjectState(reader);
+                break;
         }
     }
 
@@ -1495,34 +1518,18 @@ public class CoopManager : MonoBehaviour
         if (_trainingTarget == null || !_peerReady) return;
         if (_currentSceneName == _trainingTarget)
         {
-            if (!IsHost && _trainingSceneQueue.Count > 0)
-            {
-                _trainingTarget = _trainingSceneQueue.Dequeue();
-                _trainingNextAttemptAt = 0f;
-                return;
-            }
-            if (_trainingTarget == "MainMenu" || _trainingTarget == "BloodstormHUB")
-            {
-                _trainingTarget = null;
-                _lastTrainingSent = null;
-                _hubTransitionPending = false;
-            }
+            _trainingTarget = null;
+            _lastTrainingSent = null;
+            _hubTransitionPending = false;
             return;
         }
         if (IsHost) return;
+        if (_currentSceneName == "SceneLoader") return;
         if (Time.realtimeSinceStartup < _trainingNextAttemptAt) return;
-        _trainingNextAttemptAt = Time.realtimeSinceStartup + 8f;
+        _trainingNextAttemptAt = Time.realtimeSinceStartup + 6f;
         SceneLoading.sceneToLoad = _trainingTarget;
         try
         {
-            var loader = BasicSceneLoader.Instance;
-            if (_currentSceneName == "SceneLoader") return;
-            if (loader != null && (IsTrainingContext(_currentSceneName) || IsSandboxScene(_currentSceneName)))
-            {
-                Plugin.Log.LogInfo($"[COOP TRAINING] Guest loader starting {_trainingTarget}");
-                loader.StartScene();
-                return;
-            }
             var ui = UnityEngine.Object.FindObjectOfType<LoadSceneUI>();
             if (ui != null)
             {
@@ -1530,7 +1537,8 @@ public class CoopManager : MonoBehaviour
                 ui.LoadSceneByString("SceneLoader");
                 return;
             }
-            Plugin.Log.LogWarning($"[COOP TRAINING] No loader available for {_trainingTarget}; retrying");
+            Plugin.Log.LogInfo($"[COOP TRAINING] Guest loading SceneLoader directly for {_trainingTarget}");
+            SceneManager.LoadScene("SceneLoader");
         }
         catch (Exception ex)
         {
@@ -1642,6 +1650,8 @@ public class CoopManager : MonoBehaviour
                 {
                     w.Write(HierarchyPath(computers[i].transform));
                     w.Write((byte)computers[i].CurrentState);
+                    string user = computers[i].ActiveUser?.AccountName ?? "";
+                    w.Write(user.Length > 64 ? user.Substring(0, 64) : user);
                 }
             });
         }
@@ -1659,6 +1669,20 @@ public class CoopManager : MonoBehaviour
 
     private static bool IsPoweredState(CarletSystemState state) =>
         state != CarletSystemState.PowerOff && state != CarletSystemState.ShuttingDown;
+
+    private static CarletUser ResolveGuestComputerUser(CarletMotherboard computer, string accountName)
+    {
+        var um = computer?.UserManager;
+        if (um == null) return null;
+        if (!string.IsNullOrEmpty(accountName))
+        {
+            var exact = um.FindUser(accountName);
+            if (exact != null) return exact;
+        }
+        if (um._users != null && um._users.Count > 0 && um._users[0] != null)
+            return um._users[0];
+        return um._fallbackUser;
+    }
 
     private void ApplyHubState(BinaryReader reader)
     {
@@ -1681,7 +1705,7 @@ public class CoopManager : MonoBehaviour
         }
         int count = reader.ReadByte();
         // Each player runs an independent CarletOS instance. While the guest is operating a
-        // computer, the host must not touch it (forcing state/labels froze the guest's screen).
+        // computer, the host must not override it.
         bool guestBusy = GuestMayUseHubComputers && IsLocalPlayerInsideComputer();
         var computers = HubComputers();
         var byPath = new Dictionary<string, CarletMotherboard>(computers.Length);
@@ -1690,21 +1714,58 @@ public class CoopManager : MonoBehaviour
         {
             string path = reader.ReadString();
             var state = (CarletSystemState)reader.ReadByte();
+            string hostAccount = reader.ReadString();
             if (guestBusy || !byPath.TryGetValue(path, out var computer)) continue;
             bool shouldBeOn = IsPoweredState(state);
             bool isOn = IsPoweredState(computer.CurrentState);
-            if (shouldBeOn == isOn || computer.IsBooting) continue;
-            // PowerOn has a start-up delay, so do not re-issue the command every packet.
-            if (_hubPowerRequestAt.TryGetValue(path, out float last) && Time.realtimeSinceStartup - last < 10f) continue;
-            _hubPowerRequestAt[path] = Time.realtimeSinceStartup;
-            try
+            float now = Time.realtimeSinceStartup;
+            if (shouldBeOn != isOn && !computer.IsBooting)
             {
-                // Full boot (BIOS -> OS -> login) so the guest's CarletOS initializes like a normal PC.
-                if (shouldBeOn) computer.PowerOn(true);
-                else computer.PowerOff(true);
-                Plugin.Log.LogInfo($"[COOP HUB] Guest computer {(shouldBeOn ? "power on" : "power off")}: {path}");
+                if (_hubPowerRequestAt.TryGetValue(path, out float last) && now - last < 8f) continue;
+                _hubPowerRequestAt[path] = now;
+                try
+                {
+                    if (shouldBeOn) computer.PowerOn(true);
+                    else computer.PowerOff(true);
+                    Plugin.Log.LogInfo($"[COOP HUB] Guest computer {(shouldBeOn ? "power on" : "power off")}: {path}");
+                }
+                catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HUB] Computer power sync {path}: {ex.Message}"); }
+                continue;
             }
-            catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HUB] Computer power sync {path}: {ex.Message}"); }
+            // When host logs in to desktop (Running), advance guest past LoginScreen so it doesn't stay stuck on the boot/login screen.
+            if (state == CarletSystemState.Running && computer.CurrentState == CarletSystemState.LoginScreen && !computer.IsBooting)
+            {
+                string loginKey = path + "|login";
+                if (_hubPowerRequestAt.TryGetValue(loginKey, out float lastLogin) && now - lastLogin < 5f) continue;
+                _hubPowerRequestAt[loginKey] = now;
+                try
+                {
+                    var user = ResolveGuestComputerUser(computer, hostAccount);
+                    if (user != null)
+                    {
+                        if (!computer.IsUpdating) computer.SetUpdateCarlet(true);
+                        computer.LoginSuccessful(user);
+                        Plugin.Log.LogInfo($"[COOP HUB] Guest computer logged into desktop ({user.AccountName}): {path}");
+                    }
+                }
+                catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HUB] Computer login sync {path}: {ex.Message}"); }
+            }
+            else if (state == CarletSystemState.LoginScreen && computer.CurrentState == CarletSystemState.Running && !computer.IsBooting)
+            {
+                string logoutKey = path + "|logout";
+                if (_hubPowerRequestAt.TryGetValue(logoutKey, out float lastLogout) && now - lastLogout < 5f) continue;
+                _hubPowerRequestAt[logoutKey] = now;
+                try
+                {
+                    computer.LogOut();
+                    Plugin.Log.LogInfo($"[COOP HUB] Guest computer logged out: {path}");
+                }
+                catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HUB] Computer logout sync {path}: {ex.Message}"); }
+            }
+            else if (state == CarletSystemState.Running && computer.CurrentState == CarletSystemState.Running && !computer.IsUpdating)
+            {
+                try { computer.SetUpdateCarlet(true); } catch { }
+            }
         }
     }
 
@@ -1741,7 +1802,7 @@ public class CoopManager : MonoBehaviour
         {
             if (IsHost)
             {
-                if (_lastTrainingSent != target)
+                if (_lastTrainingSent != target || _currentSceneName == "SceneLoader")
                 {
                     _lastTrainingSent = target;
                     _trainingTarget = target;
@@ -2071,6 +2132,7 @@ public class CoopManager : MonoBehaviour
         "Infantryman (Clone)" or "Infantryman" => "Infantryman",
         "LineDronePatamorph (Clone)" or "LineDronePatamorph" => "LineDronePatamorph",
         "DronePatamorph (Clone)" or "DronePatamorph" or "ArcDronePatamorph" => "ArcDronePatamorph",
+        "HumanMannequin (Clone)" or "HumanMannequin" => "HumanMannequin",
         _ => null
     };
 
@@ -2081,6 +2143,7 @@ public class CoopManager : MonoBehaviour
         if (enemy.GetComponentInChildren<Infantryman>() != null) return "Infantryman";
         if (enemy.GetComponentInChildren<LineDronePatamorph>() != null) return "LineDronePatamorph";
         if (enemy.GetComponentInChildren<ArcDronePatamorph>() != null) return "ArcDronePatamorph";
+        if (enemy.GetComponentInChildren<HumanMannequin>() != null) return "HumanMannequin";
         return null;
     }
 
@@ -2095,6 +2158,7 @@ public class CoopManager : MonoBehaviour
             "Infantryman" => enemy.GetComponentInChildren<Infantryman>() != null,
             "LineDronePatamorph" => enemy.GetComponentInChildren<LineDronePatamorph>() != null,
             "ArcDronePatamorph" => enemy.GetComponentInChildren<ArcDronePatamorph>() != null,
+            "HumanMannequin" => enemy.GetComponentInChildren<HumanMannequin>() != null,
             _ => false
         };
     }
@@ -2107,6 +2171,22 @@ public class CoopManager : MonoBehaviour
             case "Infantryman": enemy.GetComponentInChildren<Infantryman>()?.SetAIPaused(pause); break;
             case "LineDronePatamorph": enemy.GetComponentInChildren<LineDronePatamorph>()?.SetAIPaused(pause); break;
             case "ArcDronePatamorph": enemy.GetComponentInChildren<ArcDronePatamorph>()?.SetAIPaused(pause); break;
+            case "HumanMannequin":
+                var mannequin = enemy.GetComponentInChildren<HumanMannequin>();
+                if (mannequin != null)
+                {
+                    mannequin.enabled = !pause;
+                    if (mannequin._configLifecycle != null) mannequin._configLifecycle.enabled = !pause;
+                    if (mannequin._sensor != null) mannequin._sensor.enabled = !pause;
+                    if (mannequin._hide != null) mannequin._hide.enabled = !pause;
+                }
+                var nav = enemy.GetComponentInChildren<PhysicalNavAgent>();
+                if (nav != null)
+                {
+                    if (pause) nav.Stop();
+                    nav.enabled = !pause;
+                }
+                break;
         }
     }
 
@@ -2115,6 +2195,7 @@ public class CoopManager : MonoBehaviour
         string kind = NormalizeEnemyKind(name);
         if (kind == "Corpse") return enemy.GetComponentInChildren<CorpseAnimation>()?.animator;
         if (kind == "Infantryman") return enemy.GetComponentInChildren<InfantrymanAnimation>()?.animator;
+        if (kind == "HumanMannequin") return enemy.GetComponentInChildren<HumanMannequinAnimation>()?.animator;
         return null;
     }
 
@@ -2170,6 +2251,7 @@ public class CoopManager : MonoBehaviour
         Scan<Infantryman>("Infantryman");
         Scan<LineDronePatamorph>("LineDronePatamorph");
         Scan<ArcDronePatamorph>("ArcDronePatamorph");
+        Scan<HumanMannequin>("HumanMannequin");
         nextId = idCursor;
     }
 
@@ -2213,6 +2295,216 @@ public class CoopManager : MonoBehaviour
         return hostIndex;
     }
 
+    private static bool IsExcludedSandboxSyncPrefab(string prefabName) =>
+        !string.IsNullOrEmpty(prefabName) && prefabName.IndexOf("EssenceCrystal", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private int RegisterSandboxObject(GameObject go, string prefabName, int assignedId = -1)
+    {
+        if (go == null || IsExcludedSandboxSyncPrefab(prefabName)) return -1;
+        if (_sandboxObjectIds.TryGetValue(go.Pointer, out int existing)) return existing;
+        int id = assignedId >= 0 ? assignedId : _nextSandboxObjectId++;
+        if (id >= _nextSandboxObjectId) _nextSandboxObjectId = id + 1;
+        _sandboxObjects[id] = go;
+        _sandboxObjectIds[go.Pointer] = id;
+        return id;
+    }
+
+    private int FindSandboxObjectId(Transform t)
+    {
+        for (var cur = t; cur != null; cur = cur.parent)
+            if (_sandboxObjectIds.TryGetValue(cur.gameObject.Pointer, out int id))
+                return id;
+        return -1;
+    }
+
+    private MoveTool ResolveLocalMoveTool()
+    {
+        if (_localMoveTool != null) return _localMoveTool;
+        if (_localPlayer == null || Time.realtimeSinceStartup < _moveToolSearchAt) return null;
+        _moveToolSearchAt = Time.realtimeSinceStartup + 1f;
+        _localMoveTool = _localPlayer.GetComponentInChildren<MoveTool>(true)
+            ?? UnityEngine.Object.FindObjectOfType<MoveTool>();
+        return _localMoveTool;
+    }
+
+    private void SyncSandboxObjects()
+    {
+        if (!_peerReady || !IsSandboxScene(_currentSceneName) || _bloodstormManager != null) return;
+        string scene = _currentSceneName;
+        var moveTool = ResolveLocalMoveTool();
+        int grabbedId = -1;
+        GameObject grabbedGo = null;
+        if (moveTool != null && moveTool._isGrabbing && moveTool._grabbedRb != null)
+        {
+            grabbedId = FindSandboxObjectId(moveTool._grabbedRb.transform);
+            if (grabbedId >= 0) _sandboxObjects.TryGetValue(grabbedId, out grabbedGo);
+        }
+
+        // Send release once when local player drops a MoveTool object.
+        if (_lastGrabbedSandboxId >= 0 && _lastGrabbedSandboxId != grabbedId)
+        {
+            int droppedId = _lastGrabbedSandboxId;
+            _lastGrabbedSandboxId = -1;
+            if (_sandboxObjects.TryGetValue(droppedId, out var droppedGo) && droppedGo != null)
+            {
+                var rb = droppedGo.GetComponent<Rigidbody>() ?? droppedGo.GetComponentInChildren<Rigidbody>();
+                Vector3 pos = droppedGo.transform.position;
+                Quaternion rot = droppedGo.transform.rotation;
+                Vector3 vel = rb != null ? rb.velocity : Vector3.zero;
+                SendPeer(CoopMessage.SandboxObjectState, true, w =>
+                {
+                    w.Write(scene); w.Write(droppedId); w.Write(true); w.Write(false);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                    w.Write(vel.x); w.Write(vel.y); w.Write(vel.z);
+                });
+            }
+        }
+
+        if (grabbedId >= 0 && grabbedGo != null)
+        {
+            _lastGrabbedSandboxId = grabbedId;
+            _sandboxObjectTargets.Remove(grabbedId);
+            _moveToolSyncTimer += Time.unscaledDeltaTime;
+            if (_moveToolSyncTimer >= 0.05f)
+            {
+                _moveToolSyncTimer = 0f;
+                var rb = grabbedGo.GetComponent<Rigidbody>() ?? grabbedGo.GetComponentInChildren<Rigidbody>();
+                Vector3 pos = grabbedGo.transform.position;
+                Quaternion rot = grabbedGo.transform.rotation;
+                Vector3 vel = rb != null ? rb.velocity : Vector3.zero;
+                SendPeer(CoopMessage.SandboxObjectState, false, w =>
+                {
+                    w.Write(scene); w.Write(grabbedId); w.Write(true); w.Write(true);
+                    w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                    w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                    w.Write(vel.x); w.Write(vel.y); w.Write(vel.z);
+                });
+            }
+        }
+
+        if (!IsHost || _sandboxObjects.Count == 0) return;
+        _sandboxSyncTimer += Time.unscaledDeltaTime;
+        if (_sandboxSyncTimer < 0.1f) return;
+        _sandboxSyncTimer = 0f;
+        var deadIds = new List<int>();
+        float now = Time.realtimeSinceStartup;
+        foreach (var kvp in _sandboxObjects)
+        {
+            int id = kvp.Key;
+            var go = kvp.Value;
+            if (go == null)
+            {
+                deadIds.Add(id);
+                SendPeer(CoopMessage.SandboxObjectState, true, w =>
+                {
+                    w.Write(scene); w.Write(id); w.Write(false); w.Write(false);
+                    w.Write(0f); w.Write(0f); w.Write(0f);
+                    w.Write(0f); w.Write(0f); w.Write(0f); w.Write(1f);
+                    w.Write(0f); w.Write(0f); w.Write(0f);
+                });
+                continue;
+            }
+            if (id == grabbedId) continue;
+            if (_sandboxObjectTargets.TryGetValue(id, out var remoteTarget) && remoteTarget.RemoteGrabbed && now - remoteTarget.UpdatedAt < 0.5f)
+                continue;
+            Vector3 pos = go.transform.position;
+            Quaternion rot = go.transform.rotation;
+            if (_sandboxLastSentPose.TryGetValue(id, out var last)
+                && (pos - last.Pos).sqrMagnitude < 0.0004f && Quaternion.Angle(rot, last.Rot) < 0.5f)
+                continue;
+            _sandboxLastSentPose[id] = (pos, rot);
+            var rb = go.GetComponent<Rigidbody>() ?? go.GetComponentInChildren<Rigidbody>();
+            Vector3 vel = rb != null ? rb.velocity : Vector3.zero;
+            SendPeer(CoopMessage.SandboxObjectState, false, w =>
+            {
+                w.Write(scene); w.Write(id); w.Write(true); w.Write(false);
+                w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
+                w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
+                w.Write(vel.x); w.Write(vel.y); w.Write(vel.z);
+            });
+        }
+        foreach (int deadId in deadIds)
+        {
+            _sandboxObjects.Remove(deadId);
+            _sandboxObjectTargets.Remove(deadId);
+            _sandboxLastSentPose.Remove(deadId);
+        }
+    }
+
+    private void ApplySandboxObjectState(BinaryReader reader)
+    {
+        string scene = reader.ReadString();
+        int id = reader.ReadInt32();
+        bool alive = reader.ReadBoolean();
+        bool grabbed = reader.ReadBoolean();
+        Vector3 pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        Quaternion rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        Vector3 vel = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+        if (scene != _currentSceneName || !IsSandboxScene(_currentSceneName)
+            || !float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)) return;
+        if (!_sandboxObjects.TryGetValue(id, out var go)) return;
+        if (!alive)
+        {
+            _sandboxObjects.Remove(id);
+            _sandboxObjectTargets.Remove(id);
+            _sandboxLastSentPose.Remove(id);
+            if (go != null)
+            {
+                _sandboxObjectIds.Remove(go.Pointer);
+                UnityEngine.Object.Destroy(go);
+            }
+            return;
+        }
+        if (go == null) { _sandboxObjects.Remove(id); return; }
+        if (id == _lastGrabbedSandboxId) return;
+        var rb = go.GetComponent<Rigidbody>() ?? go.GetComponentInChildren<Rigidbody>();
+        bool wasKinematic = _sandboxObjectTargets.TryGetValue(id, out var prev)
+            ? prev.WasKinematic : (rb != null && rb.isKinematic);
+        if (rb != null)
+        {
+            if (grabbed) rb.isKinematic = true;
+            else if (prev.RemoteGrabbed && !grabbed)
+            {
+                rb.isKinematic = wasKinematic;
+                if (!rb.isKinematic) rb.velocity = vel;
+            }
+        }
+        _sandboxObjectTargets[id] = (pos, rot, vel, grabbed, Time.realtimeSinceStartup, wasKinematic);
+    }
+
+    private void InterpolateSandboxObjects(float dt)
+    {
+        if (dt <= 0f || _sandboxObjectTargets.Count == 0 || !IsSandboxScene(_currentSceneName)) return;
+        float now = Time.realtimeSinceStartup;
+        float blend = Mathf.Clamp01(dt * 18f);
+        var stale = new List<int>();
+        foreach (var kvp in _sandboxObjectTargets)
+        {
+            int id = kvp.Key;
+            var target = kvp.Value;
+            if (id == _lastGrabbedSandboxId || !_sandboxObjects.TryGetValue(id, out var go) || go == null)
+            {
+                stale.Add(id);
+                continue;
+            }
+            if (now - target.UpdatedAt > 0.6f)
+            {
+                if (target.RemoteGrabbed)
+                {
+                    var rb = go.GetComponent<Rigidbody>() ?? go.GetComponentInChildren<Rigidbody>();
+                    if (rb != null) rb.isKinematic = target.WasKinematic;
+                }
+                stale.Add(id);
+                continue;
+            }
+            go.transform.position = Vector3.Distance(go.transform.position, target.Pos) > 4f
+                ? target.Pos : Vector3.Lerp(go.transform.position, target.Pos, blend);
+            go.transform.rotation = Quaternion.Slerp(go.transform.rotation, target.Rot, blend);
+        }
+        foreach (int id in stale) _sandboxObjectTargets.Remove(id);
+    }
+
     public void OnSandboxItemSpawned(SpawnItemButton button, int beforeCount)
     {
         if (!_peerReady || !IsSandboxScene(_currentSceneName) || _bloodstormManager != null) return;
@@ -2228,15 +2520,16 @@ public class CoopManager : MonoBehaviour
             Quaternion rot = go.transform.rotation;
             if (IsHost)
             {
-                int hostIndex = RegisterFreeHostEnemy(go, out string kind, out _);
+                int hostIndex = RegisterFreeHostEnemy(go, out _, out _);
+                int sandboxObjId = hostIndex < 0 ? RegisterSandboxObject(go, prefabName) : -1;
                 string scene = _currentSceneName;
                 SendPeer(CoopMessage.SandboxSpawn, true, w =>
                 {
-                    w.Write(scene); w.Write(prefabName); w.Write(hostIndex);
+                    w.Write(scene); w.Write(prefabName); w.Write(hostIndex); w.Write(sandboxObjId);
                     w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
                     w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
                 });
-                Plugin.Log.LogInfo($"[COOP SANDBOX] Host spawned {prefabName} hostIndex={hostIndex}");
+                Plugin.Log.LogInfo($"[COOP SANDBOX] Host spawned {prefabName} hostIndex={hostIndex} objId={sandboxObjId}");
             }
             else
             {
@@ -2245,7 +2538,7 @@ public class CoopManager : MonoBehaviour
                 string scene = _currentSceneName;
                 SendPeer(CoopMessage.SandboxSpawn, true, w =>
                 {
-                    w.Write(scene); w.Write(prefabName); w.Write(-1);
+                    w.Write(scene); w.Write(prefabName); w.Write(-1); w.Write(-1);
                     w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
                     w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
                 });
@@ -2259,6 +2552,7 @@ public class CoopManager : MonoBehaviour
         string scene = reader.ReadString();
         string prefabName = reader.ReadString();
         int hostIndex = reader.ReadInt32();
+        int sandboxObjId = reader.ReadInt32();
         Vector3 pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         Quaternion rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         if (scene != _currentSceneName || !IsSandboxScene(_currentSceneName) || _bloodstormManager != null
@@ -2277,13 +2571,14 @@ public class CoopManager : MonoBehaviour
         if (IsHost)
         {
             int assignedIndex = RegisterFreeHostEnemy(spawned, out _, out _);
+            int assignedObjId = assignedIndex < 0 ? RegisterSandboxObject(spawned, prefabName) : -1;
             SendPeer(CoopMessage.SandboxSpawn, true, w =>
             {
-                w.Write(scene); w.Write(prefabName); w.Write(assignedIndex);
+                w.Write(scene); w.Write(prefabName); w.Write(assignedIndex); w.Write(assignedObjId);
                 w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
                 w.Write(rot.x); w.Write(rot.y); w.Write(rot.z); w.Write(rot.w);
             });
-            Plugin.Log.LogInfo($"[COOP SANDBOX] Host fulfilled guest spawn {prefabName} hostIndex={assignedIndex}");
+            Plugin.Log.LogInfo($"[COOP SANDBOX] Host fulfilled guest spawn {prefabName} hostIndex={assignedIndex} objId={assignedObjId}");
             return;
         }
         if (hostIndex >= 0)
@@ -2299,12 +2594,23 @@ public class CoopManager : MonoBehaviour
                 AttachGuestEnemyBinding(0, hostIndex, guestIndex, kind, rootGo, health);
             }
         }
-        Plugin.Log.LogInfo($"[COOP SANDBOX] Guest spawned {prefabName} hostIndex={hostIndex}");
+        else if (sandboxObjId >= 0)
+        {
+            RegisterSandboxObject(spawned, prefabName, sandboxObjId);
+        }
+        Plugin.Log.LogInfo($"[COOP SANDBOX] Guest spawned {prefabName} hostIndex={hostIndex} objId={sandboxObjId}");
     }
 
     private void AttachGuestEnemyBinding(int wave, int hostIndex, int guestIndex, string name, GameObject enemy, Health health)
     {
-        if (enemy == null || health == null || _enemyBindings.ContainsKey(hostIndex) || _guestEnemyToHost.ContainsKey(guestIndex)) return;
+        if (enemy == null || health == null) return;
+        if (_enemyBindings.TryGetValue(hostIndex, out var existing))
+        {
+            if (!existing.Dead && existing.GuestEnemy != null) return;
+            _enemyBindings.Remove(hostIndex);
+            _guestEnemyToHost.Remove(existing.GuestIndex);
+        }
+        if (_guestEnemyToHost.ContainsKey(guestIndex)) return;
         string kind = NormalizeEnemyKind(name);
         if (kind == null) return;
         PauseEnemyAI(enemy, kind, true);
@@ -2322,11 +2628,13 @@ public class CoopManager : MonoBehaviour
         _enemyBindings.Add(hostIndex, binding);
         _guestEnemyToHost.Add(guestIndex, hostIndex);
         var animation = kind == "Corpse" ? (Component)enemy.GetComponentInChildren<CorpseAnimation>()
-            : kind == "Infantryman" ? enemy.GetComponentInChildren<InfantrymanAnimation>() : null;
+            : kind == "Infantryman" ? (Component)enemy.GetComponentInChildren<InfantrymanAnimation>()
+            : kind == "HumanMannequin" ? enemy.GetComponentInChildren<HumanMannequinAnimation>() : null;
         if (animation != null)
         {
             if (kind == "Corpse") enemy.GetComponentInChildren<CorpseAnimation>().enabled = true;
-            else enemy.GetComponentInChildren<InfantrymanAnimation>().enabled = true;
+            else if (kind == "Infantryman") enemy.GetComponentInChildren<InfantrymanAnimation>().enabled = true;
+            else if (kind == "HumanMannequin") enemy.GetComponentInChildren<HumanMannequinAnimation>().enabled = true;
             _guestAnimationBindings[animation.Pointer] = binding;
         }
         if (binding.GuestAnimator != null) binding.GuestAnimator.enabled = true;
@@ -2523,6 +2831,10 @@ public class CoopManager : MonoBehaviour
             speed = binding.HostAnimator.GetFloat(InfantrymanAnimation.VelocityHash);
             flag = binding.HostAnimator.GetBool(InfantrymanAnimation.IsShootsHash);
         }
+        else if (kind == "HumanMannequin")
+        {
+            speed = binding.HostAnimator.GetFloat(HumanMannequinAnimation.MoveYHash);
+        }
     }
 
     private void ApplyEnemyAnimation(EnemyBinding binding)
@@ -2540,6 +2852,10 @@ public class CoopManager : MonoBehaviour
             {
                 binding.GuestAnimator.SetFloat(InfantrymanAnimation.VelocityHash, binding.AnimationSpeed);
                 binding.GuestAnimator.SetBool(InfantrymanAnimation.IsShootsHash, binding.AnimationFlag);
+            }
+            else if (kind == "HumanMannequin")
+            {
+                binding.GuestAnimator.SetFloat(HumanMannequinAnimation.MoveYHash, binding.AnimationSpeed);
             }
             if (!binding.StateReplayFailed && !string.IsNullOrEmpty(binding.AnimationState)
                 && (binding.AnimationState != binding.AppliedAnimationState
@@ -2999,6 +3315,16 @@ public class CoopManager : MonoBehaviour
                 var infantry = enemy.GetComponentInChildren<Infantryman>();
                 var drone = enemy.GetComponentInChildren<ArcDronePatamorph>();
                 var sniper = enemy.GetComponentInChildren<LineDronePatamorph>();
+                var mannequin = enemy.GetComponentInChildren<HumanMannequin>();
+                if (mannequin != null)
+                {
+                    float hDist = (enemy.transform.position - host.position).sqrMagnitude;
+                    float gDist = (enemy.transform.position - guest.position).sqrMagnitude;
+                    Transform nearest = gDist < hDist ? guest : host;
+                    if (mannequin.Threat != null && mannequin.Threat.Pointer != nearest.Pointer)
+                        mannequin._Threat_k__BackingField = nearest;
+                    continue;
+                }
                 var vision = corpse != null ? corpse.Vision : infantry != null ? infantry.Vision
                     : drone != null ? drone.Vision : sniper != null ? sniper.Vision : null;
                 if (vision == null || vision.VisionData == null) continue;
@@ -3204,6 +3530,14 @@ public class CoopManager : MonoBehaviour
         _freeGuestEnemyIds.Clear();
         _nextFreeHostEnemyId = 0;
         _nextFreeGuestEnemyId = 0;
+        _sandboxObjects.Clear();
+        _sandboxObjectIds.Clear();
+        _sandboxObjectTargets.Clear();
+        _sandboxLastSentPose.Clear();
+        _nextSandboxObjectId = 0;
+        _localMoveTool = null;
+        _moveToolSearchAt = 0f;
+        _lastGrabbedSandboxId = -1;
         _lastEnemyStateSequence = 0;
     }
 

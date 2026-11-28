@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.16.0)"
+        description: "Release tag (e.g. v0.16.1)"
         required: true
         type: string
 
@@ -28,8 +28,8 @@ jobs:
 
       - name: Prepare BepInEx & Interop dependencies
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BEPINEX_DEPS_URL: ${{ secrets.BEPINEX_DEPS_URL }}
-          BEPINEX_DEPS_ZIP_B64: ${{ secrets.BEPINEX_DEPS_ZIP_B64 }}
         run: |
           mkdir -p /tmp/daisen_deps
           if [ -d "libs/BepInEx/core" ] && [ -d "libs/BepInEx/interop" ]; then
@@ -37,11 +37,13 @@ jobs:
           elif [ -n "$BEPINEX_DEPS_URL" ]; then
             curl -fsSL "$BEPINEX_DEPS_URL" -o /tmp/deps.zip
             unzip -q /tmp/deps.zip -d /tmp/daisen_deps
-          elif [ -n "$BEPINEX_DEPS_ZIP_B64" ]; then
-            echo "$BEPINEX_DEPS_ZIP_B64" | base64 -d > /tmp/deps.zip
-            unzip -q /tmp/deps.zip -d /tmp/daisen_deps
+          elif gh release download ci-deps -p "daisen-bepinex-deps.zip" -D /tmp 2>/dev/null; then
+            unzip -q /tmp/daisen-bepinex-deps.zip -d /tmp/daisen_deps
           else
-            echo "::error::Missing BepInEx/interop dependencies. Set repository secret BEPINEX_DEPS_URL or BEPINEX_DEPS_ZIP_B64."
+            echo "::error::Missing BepInEx/interop dependencies."
+            echo "Run ./scripts/pack-ci-deps.sh locally to build daisen-bepinex-deps.zip, then either:"
+            echo "  1) Create a GitHub release tagged 'ci-deps' (pre-release) and attach daisen-bepinex-deps.zip, OR"
+            echo "  2) Host daisen-bepinex-deps.zip and set its URL in repository secret BEPINEX_DEPS_URL."
             exit 1
           fi
 

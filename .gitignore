@@ -148,3 +148,4 @@ backup-before-*/
 DaisenDump/
 *.code-workspace
 !src/DaiCoop/DaiCoop.csproj
+daisen-bepinex-deps.zip
