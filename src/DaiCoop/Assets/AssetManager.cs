@@ -19,10 +19,19 @@ internal sealed class AssetManager
         public bool IsSceneFallback;
     }
 
+    private sealed class CachedWeaponTemplate
+    {
+        public GameObject Root;
+        public HonamiRuntimeController HandController;
+        public Vector3 LocalPositionOffset;
+        public Vector3 LocalEulerAnglesOffset;
+    }
+
     private readonly Dictionary<string, CharacterDescriptor> _descriptors = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CachedTemplate> _characterTemplates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, GameObject> _spawnPrefabCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, GameObject> _weaponPrefabCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CachedWeaponTemplate> _weaponTemplates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Material> _materialCache = new(StringComparer.OrdinalIgnoreCase);
     private GameObject _cacheRoot;
     private GameObject _handsRigTemplate;
@@ -222,39 +231,87 @@ internal sealed class AssetManager
         weaponAnimator = null;
         if (attachPoint == null) return null;
 
-        var prefab = FindWeaponPrefab(weaponName);
-        if (prefab == null)
+        string normalized = NormalizeAssetName(weaponName);
+        if (string.IsNullOrEmpty(normalized)) return null;
+
+        var template = EnsureRemoteWeaponTemplate(normalized);
+        if (template == null || template.Root == null)
         {
-            Plugin.Log.LogWarning($"[COOP ASSETS] Weapon prefab not found: '{weaponName}'");
+            Plugin.Log.LogWarning($"[COOP ASSETS] Weapon model not found: '{weaponName}'");
             return null;
         }
 
-        var instance = UnityEngine.Object.Instantiate(prefab, attachPoint, false);
-        instance.name = $"RemoteWeapon_{NormalizeAssetName(weaponName)}";
-        instance.SetActive(false);
+        var instance = UnityEngine.Object.Instantiate(template.Root, attachPoint, false);
+        instance.name = $"RemoteWeapon_{normalized}";
+        instance.transform.localPosition = template.LocalPositionOffset;
+        instance.transform.localEulerAngles = template.LocalEulerAnglesOffset;
+        instance.transform.localScale = Vector3.one;
 
-        var setup = instance.GetComponentInChildren<WeaponHandSetup>(true);
-        if (setup != null)
+        handController = template.HandController;
+        weaponAnimator = instance.GetComponentInChildren<HonamiAnimator>(true);
+        instance.SetActive(true);
+        return instance;
+    }
+
+    private CachedWeaponTemplate EnsureRemoteWeaponTemplate(string normalizedName)
+    {
+        if (_weaponTemplates.TryGetValue(normalizedName, out var cached) && cached != null && cached.Root != null)
+            return cached;
+
+        var source = FindWeaponPrefab(normalizedName);
+        if (source == null) return null;
+
+        EnsureCacheRoot();
+
+        var setup = source.GetComponentInChildren<WeaponHandSetup>(true);
+        GameObject modelSource = ResolveWeaponModelSource(source, setup);
+        if (modelSource == null) return null;
+
+        var root = new GameObject($"DaiCoop_3PWeapon_{normalizedName}");
+        root.transform.SetParent(_cacheRoot.transform, false);
+        root.SetActive(false);
+
+        var modelClone = UnityEngine.Object.Instantiate(modelSource, root.transform, false);
+        modelClone.name = NormalizeAssetName(modelSource.name);
+        if (modelSource != source)
         {
-            instance.transform.localPosition = setup.LocalPositionOffset;
-            instance.transform.localEulerAngles = setup.LocalEulerAnglesOffset;
-            handController = setup.HandController;
-            weaponAnimator = setup.WeaponAnimator != null ? setup.WeaponAnimator.Animator : null;
+            modelClone.transform.localPosition = modelSource.transform.localPosition;
+            modelClone.transform.localRotation = modelSource.transform.localRotation;
+            modelClone.transform.localScale = modelSource.transform.localScale;
         }
         else
         {
-            instance.transform.localPosition = Vector3.zero;
-            instance.transform.localEulerAngles = Vector3.zero;
+            modelClone.transform.localPosition = Vector3.zero;
+            modelClone.transform.localRotation = Quaternion.identity;
+            modelClone.transform.localScale = Vector3.one;
         }
-        instance.transform.localScale = Vector3.one;
 
-        if (weaponAnimator == null)
-            weaponAnimator = instance.GetComponentInChildren<HonamiAnimator>(true);
+        SanitizeWeaponModel(modelClone);
+        SetLayerRecursive(root, 0);
 
-        SanitizeWeaponClone(instance);
-        SetLayerRecursive(instance, 0);
-        instance.SetActive(true);
-        return instance;
+        var template = new CachedWeaponTemplate
+        {
+            Root = root,
+            HandController = setup != null ? setup.HandController : null,
+            LocalPositionOffset = setup != null ? setup.LocalPositionOffset : Vector3.zero,
+            LocalEulerAnglesOffset = setup != null ? setup.LocalEulerAnglesOffset : Vector3.zero
+        };
+        _weaponTemplates[normalizedName] = template;
+        Plugin.Log.LogInfo($"[COOP ASSETS] Built 3P weapon template '{normalizedName}' from model '{modelClone.name}'");
+        return template;
+    }
+
+    private static GameObject ResolveWeaponModelSource(GameObject weaponRoot, WeaponHandSetup setup)
+    {
+        if (setup != null && setup.WeaponAnimator != null)
+        {
+            if (setup.WeaponAnimator.Animator != null)
+                return setup.WeaponAnimator.Animator.gameObject;
+            return setup.WeaponAnimator.gameObject;
+        }
+
+        var honami = weaponRoot.GetComponentInChildren<HonamiAnimator>(true);
+        return honami != null ? honami.gameObject : weaponRoot;
     }
 
     private void RefreshWeaponPrefabCache()
@@ -275,14 +332,38 @@ internal sealed class AssetManager
         }
     }
 
-    private static void SanitizeWeaponClone(GameObject root)
+    private static void SanitizeWeaponModel(GameObject root)
     {
+        // Strip FPS-only cameras (e.g. Tiara scope camera) and VFX/particle hierarchies before stripping scripts.
+        foreach (var cam in root.GetComponentsInChildren<Camera>(true))
+            if (cam != null) UnityEngine.Object.DestroyImmediate(cam.gameObject);
+        foreach (var listener in root.GetComponentsInChildren<AudioListener>(true))
+            if (listener != null) UnityEngine.Object.DestroyImmediate(listener);
+        foreach (var ps in root.GetComponentsInChildren<ParticleSystem>(true))
+        {
+            if (ps == null) continue;
+            if (ps.GetComponent<MeshRenderer>() == null && ps.GetComponent<SkinnedMeshRenderer>() == null)
+            {
+                UnityEngine.Object.DestroyImmediate(ps.gameObject);
+            }
+            else
+            {
+                var psr = ps.GetComponent<ParticleSystemRenderer>();
+                if (psr != null) UnityEngine.Object.DestroyImmediate(psr);
+                UnityEngine.Object.DestroyImmediate(ps);
+            }
+        }
+
+        foreach (var joint in root.GetComponentsInChildren<Joint>(true))
+            if (joint != null) UnityEngine.Object.DestroyImmediate(joint);
+        foreach (var rb in root.GetComponentsInChildren<Rigidbody>(true))
+            if (rb != null) UnityEngine.Object.DestroyImmediate(rb);
         foreach (var col in root.GetComponentsInChildren<Collider>(true))
-            if (col != null) col.enabled = false;
+            if (col != null) UnityEngine.Object.DestroyImmediate(col);
         foreach (var audio in root.GetComponentsInChildren<AudioSource>(true))
-            if (audio != null) audio.enabled = false;
+            if (audio != null) UnityEngine.Object.DestroyImmediate(audio);
         foreach (var light in root.GetComponentsInChildren<Light>(true))
-            if (light != null) light.enabled = false;
+            if (light != null) UnityEngine.Object.DestroyImmediate(light);
 
         for (int pass = 0; pass < 3; pass++)
         {
@@ -304,15 +385,6 @@ internal sealed class AssetManager
                 }
             }
             if (!removedAny) break;
-        }
-
-        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
-        {
-            if (r != null)
-            {
-                r.gameObject.SetActive(true);
-                r.enabled = true;
-            }
         }
     }
 
