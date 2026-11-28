@@ -73,3 +73,7 @@ Run `./scripts/pack-ci-deps.sh` once locally to create `daisen-bepinex-deps.zip`
 git tag v0.18.0
 git push origin v0.18.0
 ```
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local Linux/Windows build setup, architecture guidelines (`Sync/`, `Assets/`, `ICoopModule`), and the Pull Request workflow. Every PR is automatically compiled in CI against Daisen's BepInEx interop assemblies.
