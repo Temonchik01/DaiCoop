@@ -2,7 +2,7 @@
 
 Co-op multiplayer mod for **Daisen** built on **BepInEx 6 (Unity IL2CPP, .NET 8)** using **Steamworks P2P** networking (`steam_api64.dll`).
 
-Current mod version: `0.18.0` (protocol version `24`).
+Current mod version: `0.19.0` (protocol version `24`).
 
 ## Architecture & Repository Structure
 
@@ -70,8 +70,8 @@ Pushing a version tag (`v*`) triggers [`.github/workflows/release.yml`](.github/
 Run `./scripts/pack-ci-deps.sh` once locally to create `daisen-bepinex-deps.zip` and attach it to a `ci-deps` pre-release (or set `BEPINEX_DEPS_URL` secret). Then tag & push:
 
 ```bash
-git tag v0.18.0
-git push origin v0.18.0
+git tag v0.19.0
+git push origin v0.19.0
 ```
 
 ## Contributing
