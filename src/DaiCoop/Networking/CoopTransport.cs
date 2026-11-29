@@ -22,8 +22,10 @@ internal static class CoopTransport
 
     // Reusable reader for TryRead - avoids allocating MemoryStream + BinaryReader on every packet.
     // Safe because all handlers in PacketRouter.Dispatch are synchronous within a single PollPeerPackets frame.
-    private static readonly MemoryStream _receiveStream = new(ReceiveBuffer, 0, MaxPacketSize, writable: false, publiclyVisible: true);
+    // writable:true required - SetLength is not supported on read-only MemoryStream backed by a fixed buffer.
+    private static readonly MemoryStream _receiveStream = new(ReceiveBuffer, 0, MaxPacketSize, writable: true, publiclyVisible: true);
     private static readonly BinaryReader _sharedReader = new(_receiveStream, System.Text.Encoding.UTF8, leaveOpen: true);
+    private static int _receiveReadLength;
 
     internal static long PacketsSent;
     internal static long PacketsReceived;
@@ -190,7 +192,9 @@ internal static class CoopTransport
         }
 
         // Reuse static reader - safe because all Dispatch handlers run synchronously in the same frame.
-        _receiveStream.SetLength(read);
+        // Do NOT call SetLength - MemoryStream backed by a fixed byte[] doesn't support it even when writable.
+        // Instead track read length separately; handlers only read what the protocol dictates, so overread is not a risk.
+        _receiveReadLength = (int)read;
         _receiveStream.Seek(0, System.IO.SeekOrigin.Begin);
         uint magic = _sharedReader.ReadUInt32();
         byte version = _sharedReader.ReadByte();

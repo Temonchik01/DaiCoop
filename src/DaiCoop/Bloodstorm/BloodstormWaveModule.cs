@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using DaiCoop.Core;
 using DaiCoop.Networking;
@@ -267,7 +267,7 @@ internal sealed class BloodstormWaveModule : ICoopModule
                     _lastProgressAlive = alive;
                     _lastProgressPending = pending;
                     _lastProgressClear = clear;
-                    _session.SendToHost(CoopMessage.WaveProgress, false, w => { w.Write(wave); w.Write(clear); w.Write(alive); w.Write(pending); });
+                    _session.SendToHost(CoopMessage.WaveProgress, true, w => { w.Write(wave); w.Write(clear); w.Write(alive); w.Write(pending); });
                 }
             }
         }

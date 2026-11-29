@@ -679,7 +679,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
             {
                 if (remoteApply)
                     entity.GetAspect<HonamiAnimatorSyncAspect>()?.ReadState(entity, reader);
-                else { reader.ReadSingle(); reader.ReadBoolean(); reader.ReadString(); reader.ReadString(); reader.ReadInt32(); }
+                else { reader.ReadSingle(); reader.ReadBoolean(); if (reader.ReadBoolean()) reader.ReadString(); reader.ReadString(); reader.ReadInt32(); }
             }
         }
     }

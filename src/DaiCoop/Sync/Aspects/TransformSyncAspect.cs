@@ -13,6 +13,7 @@ internal sealed class TransformSyncAspect : ISyncAspect
     private Vector3 _targetPos;
     private Quaternion _targetRot = Quaternion.identity;
     private Vector3 _receivedVel;   // estimated velocity between last two received snapshots
+    private Vector3 _lastRawPos;    // raw received pos (not extrapolated) - used for velocity estimate
     private float _receivedAt;
     private bool _hasTarget;
     private float _lastSampleTime;
@@ -85,15 +86,21 @@ internal sealed class TransformSyncAspect : ISyncAspect
         float now = Time.realtimeSinceStartup;
         if (_hasTarget)
         {
-            // Estimate velocity from the two most recent snapshots (horizontal only - Y is driven by animation/physics)
+            // Use _lastRawPos (not extrapolated _targetPos) so velocity estimate stays accurate.
+            // Using _targetPos would cause delta=0 jitter when pos catches up to the extrapolated target.
             float elapsed = now - _receivedAt;
             if (elapsed > 0.005f && elapsed < 0.5f)
             {
-                Vector3 delta = pos - _targetPos;
+                Vector3 delta = pos - _lastRawPos;
                 delta.y = 0f;
                 _receivedVel = delta / elapsed;
             }
+            else if (elapsed >= 0.5f)
+            {
+                _receivedVel = Vector3.zero; // stale - entity stopped or teleported
+            }
         }
+        _lastRawPos = pos;
         _receivedAt = now;
 
         // Apply dead-reckoning: shift target ahead by half RTT to compensate for network latency.

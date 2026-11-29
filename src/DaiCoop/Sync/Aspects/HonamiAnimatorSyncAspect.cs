@@ -64,6 +64,10 @@ internal sealed class HonamiAnimatorSyncAspect : ISyncAspect
         _cachedIntParam = "";
         _cachedIntVal = 0;
 
+        // forceFull: force state string into the next WriteState even if it hasn't changed,
+        // so a lost unreliable snapshot doesn't permanently desync animation state.
+        if (forceFull) _lastSentState = "";
+
         if (_profile != null)
         {
             _profile.ReadAnimation(Animator, out _cachedSpeed, out _cachedFlag);
