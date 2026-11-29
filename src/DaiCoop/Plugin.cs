@@ -12,7 +12,7 @@ namespace DaiCoop;
 [BepInPlugin("inter360.daisen.coop", "Daisen Coop", Version)]
 public class Plugin : BasePlugin
 {
-    internal const string Version = "0.19.0";
+    internal const string Version = "0.20.0";
     internal static new ManualLogSource Log;
 
     public override void Load()
