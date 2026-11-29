@@ -35,13 +35,14 @@ internal static class SceneEnemyScanner
     {
         var result = new List<DiscoveredEnemy>();
         var points = manager?.spawnPoints;
-        if (points == null || manager._isSpawning || manager._pendingSpawns != 0) return result;
+        if (points == null) return result;
+        // Enemies bind one by one as Daisen activates them; a still-inactive spawn would read as dead to HealthSyncAspect.
         for (int i = 0; i < points.Length; i++)
         {
             var point = points[i];
             var enemy = point?.SpawnedEnemy;
             var health = point?.SpawnedEnemyHealth;
-            if (enemy == null || health == null || !point.IsEnemyAlive || health.CurrentHealth <= 0) continue;
+            if (enemy == null || health == null || !enemy.activeInHierarchy || !point.IsEnemyAlive || health.CurrentHealth <= 0) continue;
             var profile = EnemyProfileRegistry.FindFor(enemy);
             string kind = profile != null ? profile.Kind : EnemyProfileRegistry.NormalizeKind(enemy.name);
             result.Add(new DiscoveredEnemy(i, enemy, health, kind, CoopSession.HierarchyPath(enemy.transform)));
@@ -53,7 +54,8 @@ internal static class SceneEnemyScanner
         string scene,
         Dictionary<int, DiscoveredEnemy> table,
         Dictionary<IntPtr, int> ids,
-        ref int nextId)
+        ref int nextId,
+        Func<Transform, bool> isTracked)
     {
         int cursor = nextId;
         foreach (var health in UnityEngine.Object.FindObjectsOfType<Health>())
@@ -61,7 +63,8 @@ internal static class SceneEnemyScanner
             if (health == null || !health.gameObject.activeInHierarchy || health.gameObject.scene.name != scene) continue;
             if (health.TryCast<PlayerHealth>() != null || health.CurrentHealth <= 0) continue;
             var root = health.gameObject;
-            if (ids.ContainsKey(root.Pointer)) continue;
+            // Enemies spawned through SandboxSpawnModule already have a NetId of their own.
+            if (ids.ContainsKey(root.Pointer) || isTracked(root.transform)) continue;
 
             var profile = EnemyProfileRegistry.FindFor(root);
             bool hasGenericAI = profile != null || root.GetComponentInChildren<PhysicalNavAgent>() != null;

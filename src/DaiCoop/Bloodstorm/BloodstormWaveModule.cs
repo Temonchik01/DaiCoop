@@ -15,7 +15,7 @@ internal sealed class BloodstormWaveModule : ICoopModule
     private readonly NetworkEntityRegistry _entities;
 
     private bool _allowWaveStart;
-    private bool _firstWaveTriggered;
+    private bool _firstWaveCountdownArmed;
     private bool _pendingRemoteWave;
     private int _pendingRemoteWaveNumber;
     private int _remoteEnemyTargetWave;
@@ -38,7 +38,7 @@ internal sealed class BloodstormWaveModule : ICoopModule
     private bool _lastProgressClear;
 
     public bool ShouldRetryHeldWave(BloodstormManager manager) =>
-        manager != null && (_pendingHostWave || _guestWaveBlocked || (_waveBlockedLogged && manager.CurrentWave == 0))
+        manager != null && (_pendingHostWave || _guestWaveBlocked || (_waveBlockedLogged && manager.CurrentWave < manager.StartWave))
         && manager.CurrentAliveEnemiesCount == 0 && manager._pendingSpawns == 0 && !manager._isSpawning;
 
     public BloodstormWaveModule(CoopSession session, NetworkEntityRegistry entities)
@@ -86,11 +86,14 @@ internal sealed class BloodstormWaveModule : ICoopModule
 
     public void OnBothPlayersReady()
     {
-        if (_session.IsHost && !_firstWaveTriggered)
+        // Daisen's own Update starts the first wave when this countdown ends; MayStartWave held it until everyone loaded.
+        var manager = _session.BloodstormManager;
+        if (!_firstWaveCountdownArmed && manager != null)
         {
-            _session.BloodstormManager?.StartNextWave();
+            _firstWaveCountdownArmed = true;
+            manager.ReduceTimeToNextWave(manager.bloodstormData.WaitTime);
         }
-        else if (_pendingRemoteWave && !_session.IsHost)
+        if (_pendingRemoteWave && !_session.IsHost)
         {
             StartRemoteWave();
         }
@@ -135,7 +138,8 @@ internal sealed class BloodstormWaveModule : ICoopModule
         }
         if (_session.IsHost)
         {
-            if (manager.CurrentWave > 0 && !AreAllPeersClearForWave(manager.CurrentWave, out var blockingPeer))
+            // A run started at wave N sits at CurrentWave = N - 1 before its first wave, which no peer ever played.
+            if (manager.CurrentWave >= manager.StartWave && !AreAllPeersClearForWave(manager.CurrentWave, out var blockingPeer))
             {
                 _pendingHostWave = true;
                 if (_blockedHostWave != manager.CurrentWave)
@@ -154,7 +158,7 @@ internal sealed class BloodstormWaveModule : ICoopModule
             _pendingHostWave = false;
             for (int i = 0; i < _session.PeerList.Count; i++)
                 _session.PeerList[i].WaveClear = false;
-            _firstWaveTriggered = true;
+            _firstWaveCountdownArmed = true;
             SetWaveRandomState(nextWave);
             Plugin.Log.LogInfo($"[COOP WAVE] Host started wave {nextWave}, target={target}");
             return true;
@@ -283,7 +287,7 @@ internal sealed class BloodstormWaveModule : ICoopModule
     public void OnSessionReset()
     {
         _allowWaveStart = false;
-        _firstWaveTriggered = false;
+        _firstWaveCountdownArmed = false;
         _pendingRemoteWave = false;
         _pendingRemoteWaveNumber = 0;
         _remoteEnemyTargetWave = 0;

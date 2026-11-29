@@ -99,19 +99,28 @@ internal sealed class HealthSyncAspect : ISyncAspect
     {
         if (Health == null || entity.Dead || !Health.IsAlive) return;
         BeginLocalHit();
-        if (hasHitData) Health.Damage(damage, attacker, hitPoint, hitNormal);
-        else Health.Damage(damage, attacker);
-        EndLocalHit();
+        try
+        {
+            if (hasHitData) Health.Damage(damage, attacker, hitPoint, hitNormal);
+            else Health.Damage(damage, attacker);
+        }
+        finally { EndLocalHit(); }
     }
 
     public void ApplyRemoteDeath(NetworkEntity entity)
     {
         if (Health == null || entity.Dead) return;
         if (!DamageUnblocked) { Health.UnblockDamage(); DamageUnblocked = true; }
+        Health.UnblockDie();
+        // The killing blow's Hit event lands just before Death and starts Daisen's damage cooldown, which would reject this.
+        Health._nextDamageTime = 0f;
         Health.Damage(Math.Max(10000, Health.CurrentHealth + 1000), null);
         if (Health.CurrentHealth <= 0)
         {
             entity.Dead = true;
+            // The owner's brain returns held projectiles in OnDisable on death (Infantryman.CleanupProjectiles), but this
+            // paused copy is already disabled; its death shot was replayed from the held ones before the Death event arrived.
+            entity.GetAspect<CombatSyncAspect>()?.ReturnHeldProjectiles();
             Plugin.Log.LogInfo($"[COOP SYNC] Guest entity {entity.NetId} ({entity.Kind}) died with host");
         }
     }

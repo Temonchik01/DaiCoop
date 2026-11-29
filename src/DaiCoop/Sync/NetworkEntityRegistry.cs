@@ -68,6 +68,9 @@ internal sealed class NetworkEntityRegistry : ICoopModule
     private readonly List<(NetworkEntity Entity, byte DirtyMask)> _dirtyBuf = new(32);
     private readonly List<int> _destroyedBuf = new(8);
     private readonly List<PeerState> _activePeersBuf = new(4);
+    private readonly HashSet<IntPtr> _pausedGuestSpawns = new();
+    private bool _pausingCopy;
+    private readonly Func<Transform, bool> _isTracked;
 
     public NetworkEntityRegistry(
         CoopSession session,
@@ -83,6 +86,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         _getLocalPlayer = getLocalPlayer;
         _getLocalHealth = getLocalHealth;
         _getRemoteVisualRoot = getRemoteVisualRoot;
+        _isTracked = t => FindEntityForTransform(t) != null;
     }
 
     public int AllocateDynamicNetId() => _nextDynamicNetId++;
@@ -119,7 +123,10 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         };
 
         bool localAuth = entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
-        SyncAspectBuilder.AttachDefaultAspects(entity, localAuth, SendAiState);
+        _pausingCopy = !localAuth;
+        try { SyncAspectBuilder.AttachDefaultAspects(entity, localAuth, SendAiState); }
+        finally { _pausingCopy = false; }
+        if (!localAuth) entity.GetAspect<CombatSyncAspect>()?.ReturnHeldProjectiles();
 
         _entities[netId] = entity;
         _rootToNetId[root.Pointer] = netId;
@@ -190,6 +197,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         _lastSnapshotSeqByPeer.Clear();
         _droppedSnapshots = 0;
         _lastUnboundGuestCount = 0;
+        _pausedGuestSpawns.Clear();
     }
 
     public string FormatDiagnostics(bool verbose)
@@ -246,12 +254,14 @@ internal sealed class NetworkEntityRegistry : ICoopModule
 
         if (!_session.IsHost)
         {
+            if (_session.BloodstormManager != null) PauseUnboundGuestSpawns();
             float candidateInterval = _session.BloodstormManager != null ? 0.35f : 1f;
             _candidateTimer += Time.unscaledDeltaTime;
             if (_candidateTimer >= candidateInterval) { _candidateTimer = 0f; SendCandidates(activeScene); }
         }
         else
         {
+            if (_session.BloodstormManager != null) RegisterHostWaveEnemies(activeScene);
             UpdateHostTargets();
         }
 
@@ -297,6 +307,49 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         entity.GetAspect<HonamiAnimatorSyncAspect>()?.ApplyNow(entity);
     }
 
+    // A guest copy must never act on its own, so it is paused the moment Daisen activates it rather than when the host binds it.
+    private void PauseUnboundGuestSpawns()
+    {
+        var points = _session.BloodstormManager.spawnPoints;
+        if (points == null) return;
+        for (int i = 0; i < points.Length; i++)
+        {
+            var point = points[i];
+            if (point == null) continue;
+            var enemy = point.SpawnedEnemy;
+            if (enemy == null || !enemy.activeInHierarchy || _rootToNetId.ContainsKey(enemy.Pointer) || !_pausedGuestSpawns.Add(enemy.Pointer))
+                continue;
+            var profile = EnemyProfileRegistry.FindFor(enemy);
+            if (profile == null) continue;
+            _pausingCopy = true;
+            try { profile.SetAIPaused(enemy, true); }
+            finally { _pausingCopy = false; }
+            var shooters = enemy.GetComponentsInChildren<ProjectileShoot>(true);
+            for (int s = 0; s < shooters.Length; s++)
+                if (shooters[s] != null) shooters[s].ReturnAllProjectiles();
+        }
+    }
+
+    // Guests bind a full round trip after spawning, which at high ping is longer than many enemies live. Tracking every
+    // activated enemy here means an early kill is still recorded as dead, and the late bind hands that death to the guest.
+    private void RegisterHostWaveEnemies(string scene)
+    {
+        var points = _session.BloodstormManager.spawnPoints;
+        if (points == null) return;
+        int wave = _getActiveWave();
+        for (int i = 0; i < points.Length; i++)
+        {
+            if (_entities.ContainsKey(i)) continue;
+            var point = points[i];
+            if (point == null) continue;
+            var enemy = point.SpawnedEnemy;
+            var health = point.SpawnedEnemyHealth;
+            if (enemy == null || health == null || !enemy.activeInHierarchy || health.CurrentHealth <= 0) continue;
+            var profile = EnemyProfileRegistry.FindFor(enemy);
+            RegisterEntity(i, enemy, profile != null ? profile.Kind : EnemyProfileRegistry.NormalizeKind(enemy.name), wave, scene);
+        }
+    }
+
     private void SendCandidates(string scene)
     {
         // BloodstormHUB has no enemies (only Maria registered as fixed NetId #9000); skip expensive FindObjectsOfType<Health>().
@@ -313,7 +366,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         }
         else
         {
-            SceneEnemyScanner.CollectFreeSceneEnemies(scene, _freeGuestEnemies, _freeGuestEnemyIds, ref _nextFreeGuestId);
+            SceneEnemyScanner.CollectFreeSceneEnemies(scene, _freeGuestEnemies, _freeGuestEnemyIds, ref _nextFreeGuestId, _isTracked);
             foreach (var kvp in _freeGuestEnemies)
             {
                 if (candidates.Count >= 48 || _guestLocalToNetId.ContainsKey(kvp.Key)) continue;
@@ -352,12 +405,16 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (scene != _getActiveSyncScene() || wave != _getActiveWave() || count > 48) return;
 
         ulong guestKey = sender.m_SteamID;
+        // While the host is still spawning, the guest's spawn point may simply not be active here yet,
+        // so only exact matches bind; the guest resends and falls back to kind matching once spawning ends.
+        var manager = _session.BloodstormManager;
+        bool exactOnly = manager != null && (manager._isSpawning || manager._pendingSpawns > 0);
         var hostPool = new List<SceneEnemyScanner.DiscoveredEnemy>();
         if (_session.BloodstormManager != null)
             hostPool = SceneEnemyScanner.CollectBloodstormEnemies(_session.BloodstormManager);
         else
         {
-            SceneEnemyScanner.CollectFreeSceneEnemies(scene, _freeHostEnemies, _freeHostEnemyIds, ref _nextFreeHostId);
+            SceneEnemyScanner.CollectFreeSceneEnemies(scene, _freeHostEnemies, _freeHostEnemyIds, ref _nextFreeHostId, _isTracked);
             foreach (var e in _freeHostEnemies.Values)
                 if (e.Root != null && e.Health != null && e.Root.activeInHierarchy && e.Health.CurrentHealth > 0)
                     hostPool.Add(e);
@@ -390,7 +447,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                         bound = existing;
                         break;
                     }
-                    fallback ??= existing;
+                    if (!exactOnly) fallback ??= existing;
                 }
                 bound ??= fallback;
                 if (bound != null)
@@ -416,7 +473,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                         if (!_entities.ContainsKey(h.LocalIndex) && h.Kind == kind && h.LocalIndex == guestIdx)
                         { chosen = h; break; }
                 }
-                if (chosen == null)
+                if (chosen == null && !exactOnly)
                 {
                     foreach (var h in hostPool)
                         if (!_entities.ContainsKey(h.LocalIndex) && h.Kind == kind)
@@ -445,7 +502,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                         bound = existing;
                         break;
                     }
-                    deadFallback ??= existing;
+                    if (!exactOnly) deadFallback ??= existing;
                 }
                 bound ??= deadFallback;
                 if (bound != null)
@@ -627,16 +684,18 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         ulong senderKey = sender.m_SteamID;
         // Track highest seen sequence per peer only to reject genuinely ancient packets (>64 behind),
         // while allowing sibling batches sent in the same frame (e.g. 13+ enemies split across 2 packets) to arrive out of order.
+        // A reliable snapshot Steam had to resend over a high-ping link lands far behind; its state is skipped but deaths still apply.
+        bool stale = false;
         if (_lastSnapshotSeqByPeer.TryGetValue(senderKey, out uint maxSeq))
         {
             if (sequence + 64u < maxSeq)
             {
+                stale = true;
                 _droppedSnapshots++;
                 CoopLog.ThrottledWarn("SYNC", "snap_ooo", 3f,
-                    $"Dropped stale EntitySnapshot seq={sequence} << {maxSeq} (count={count}, totalDropped={_droppedSnapshots})");
-                return;
+                    $"Stale EntitySnapshot seq={sequence} << {maxSeq}, applying deaths only (count={count}, totalStale={_droppedSnapshots})");
             }
-            if (sequence > maxSeq) _lastSnapshotSeqByPeer[senderKey] = sequence;
+            else if (sequence > maxSeq) _lastSnapshotSeqByPeer[senderKey] = sequence;
         }
         else
         {
@@ -650,7 +709,8 @@ internal sealed class NetworkEntityRegistry : ICoopModule
             bool targetGuest = reader.ReadBoolean();
             var mask = (SyncAspectMask)reader.ReadByte();
             _entities.TryGetValue(netId, out var entity);
-            bool remoteApply = entity != null && !entity.IsLocalAuthoritative(_session.IsHost, myId);
+            bool remoteCopy = entity != null && !entity.IsLocalAuthoritative(_session.IsHost, myId);
+            bool remoteApply = remoteCopy && !stale;
             if (remoteApply)
             {
                 // Per-entity sequence filter prevents out-of-order overwrites without dropping sibling batch packets!
@@ -660,6 +720,8 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 }
                 else
                 {
+                    if (entity.LastSnapshotSender != senderKey)
+                        entity.GetAspect<TransformSyncAspect>()?.ResetInterpolation();
                     entity.LastSnapshotSender = senderKey;
                     entity.LastSnapshotSeq = sequence;
                     entity.LastSnapshotSentAt = sentAt;
@@ -684,7 +746,13 @@ internal sealed class NetworkEntityRegistry : ICoopModule
             {
                 if (remoteApply)
                     entity.GetAspect<HealthSyncAspect>()?.ReadState(entity, reader);
-                else { reader.ReadBoolean(); reader.ReadInt32(); }
+                else
+                {
+                    bool alive = reader.ReadBoolean();
+                    reader.ReadInt32();
+                    // Death never goes stale: the owner sends it only a few times and an older packet still means dead.
+                    if (!alive && remoteCopy) entity.GetAspect<HealthSyncAspect>()?.ApplyRemoteDeath(entity);
+                }
             }
             if ((mask & SyncAspectMask.Animator) != 0)
             {
@@ -955,6 +1023,9 @@ internal sealed class NetworkEntityRegistry : ICoopModule
     public bool ShouldBlockRemoteOutput(Component c)
     {
         if (_replaying || c == null) return false;
+        // Pausing runs the brain's OnDisable, whose death shot (Infantryman.HandleDeathShot) would fire a real volley
+        // before the copy is in _rootToNetId; whatever it was holding is returned right after instead.
+        if (_pausingCopy) return true;
         var entity = FindEntityForTransform(c.transform);
         return entity != null && !entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
     }
@@ -1030,9 +1101,12 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 var src = AttackerFor(sender.m_SteamID);
                 CoopLog.ThrottledInfo("COMBAT", $"host_apply_hit_{netId}", 0.4f, $"Applied hit from {sender.m_SteamID} on #{netId} ({entity.Kind}) dmg={dmg} hpBefore={health.CurrentHealth}");
                 _hitSource = sender.m_SteamID;
-                if (hasHit) health.Damage(dmg, src, hitPt, hitNorm);
-                else health.Damage(dmg, src);
-                _hitSource = 0;
+                try
+                {
+                    if (hasHit) health.Damage(dmg, src, hitPt, hitNorm);
+                    else health.Damage(dmg, src);
+                }
+                finally { _hitSource = 0; }
                 break;
 
             case EntityEventKind.Hit:
