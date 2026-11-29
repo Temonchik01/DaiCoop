@@ -31,6 +31,12 @@ internal sealed class BloodstormWaveModule : ICoopModule
     private bool _guestWaveStarted;
     private int _guestOriginalStartWave = -1;
 
+    // Last values sent in WaveProgress - skip send when nothing changed
+    private int _lastProgressWave = -1;
+    private int _lastProgressAlive = -1;
+    private int _lastProgressPending = -1;
+    private bool _lastProgressClear;
+
     public bool ShouldRetryHeldWave(BloodstormManager manager) =>
         manager != null && (_pendingHostWave || _guestWaveBlocked || (_waveBlockedLogged && manager.CurrentWave == 0))
         && manager.CurrentAliveEnemiesCount == 0 && manager._pendingSpawns == 0 && !manager._isSpawning;
@@ -254,7 +260,15 @@ internal sealed class BloodstormWaveModule : ICoopModule
                 _waveProgressTimer = 0f;
                 int alive = manager.CurrentAliveEnemiesCount;
                 int pending = manager._pendingSpawns;
-                _session.SendToHost(CoopMessage.WaveProgress, false, w => { w.Write(wave); w.Write(clear); w.Write(alive); w.Write(pending); });
+                // Skip send when nothing changed since last report
+                if (wave != _lastProgressWave || alive != _lastProgressAlive || pending != _lastProgressPending || clear != _lastProgressClear)
+                {
+                    _lastProgressWave = wave;
+                    _lastProgressAlive = alive;
+                    _lastProgressPending = pending;
+                    _lastProgressClear = clear;
+                    _session.SendToHost(CoopMessage.WaveProgress, false, w => { w.Write(wave); w.Write(clear); w.Write(alive); w.Write(pending); });
+                }
             }
         }
         else if (_pendingHostWave && _session.RemoteSceneLoaded && AreAllPeersClearForWave(manager.CurrentWave, out _))
@@ -283,6 +297,10 @@ internal sealed class BloodstormWaveModule : ICoopModule
         _waveSawEnemies = false;
         _waveBlockedLogged = false;
         _guestWaveStarted = false;
+        _lastProgressWave = -1;
+        _lastProgressAlive = -1;
+        _lastProgressPending = -1;
+        _lastProgressClear = false;
         RestoreGuestStartWave();
     }
 }

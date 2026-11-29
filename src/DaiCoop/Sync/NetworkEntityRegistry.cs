@@ -58,6 +58,11 @@ internal sealed class NetworkEntityRegistry : ICoopModule
     private int _droppedSnapshots;
     private int _lastUnboundGuestCount;
 
+    // Reusable buffers to avoid per-tick allocations in SendAuthoritativeSnapshots and UpdateHostTargets
+    private readonly List<(NetworkEntity Entity, byte DirtyMask)> _dirtyBuf = new(32);
+    private readonly List<int> _destroyedBuf = new(8);
+    private readonly List<PeerState> _activePeersBuf = new(4);
+
     public NetworkEntityRegistry(
         CoopSession session,
         Func<string> getActiveSyncScene,
@@ -545,52 +550,51 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (forceFull) _reliableTimer = 0f;
 
         ulong myId = _session.MySteamId.m_SteamID;
-        var dirty = new List<NetworkEntity>();
-        var destroyed = new List<int>();
+        _dirtyBuf.Clear();
+        _destroyedBuf.Clear();
         bool hasNewDeath = false;
         foreach (var e in _entities.Values)
         {
             if (!e.IsLocalAuthoritative(_session.IsHost, myId)) continue;
             if (e.Root == null)
             {
-                if (!e.Dead) destroyed.Add(e.NetId);
+                if (!e.Dead) _destroyedBuf.Add(e.NetId);
                 continue;
             }
             if (e.Dead && !forceFull) continue;
-            bool anyDirty = false;
+
+            // Build the dirty mask once here - avoids calling HasDirtyState twice
+            // (once to check anyDirty, once again inside the write lambda).
+            byte dirtyMask = 0;
             for (int i = 0; i < e.Aspects.Count; i++)
-                if (e.Aspects[i].HasDirtyState(e, forceFull)) { anyDirty = true; break; }
-            if (anyDirty)
+                if (e.Aspects[i].HasDirtyState(e, forceFull)) dirtyMask |= (byte)e.Aspects[i].Mask;
+            if (dirtyMask == 0) continue;
+
+            if (!e.Dead)
             {
-                if (!e.Dead)
-                {
-                    var hp = e.GetAspect<HealthSyncAspect>();
-                    if (hp != null && !hp.IsAlive) hasNewDeath = true;
-                }
-                dirty.Add(e);
+                var hp = e.GetAspect<HealthSyncAspect>();
+                if (hp != null && !hp.IsAlive) hasNewDeath = true;
             }
+            _dirtyBuf.Add((e, dirtyMask));
         }
 
-        foreach (int id in destroyed) DespawnEntity(id, true);
-        if (dirty.Count == 0) return;
+        for (int id = 0; id < _destroyedBuf.Count; id++) DespawnEntity(_destroyedBuf[id], true);
+        if (_dirtyBuf.Count == 0) return;
 
         bool reliable = forceFull || hasNewDeath;
         int wave = _getActiveWave();
-        for (int offset = 0; offset < dirty.Count; offset += 12)
+        for (int offset = 0; offset < _dirtyBuf.Count; offset += 12)
         {
             int start = offset;
-            int count = Math.Min(12, dirty.Count - start);
+            int count = Math.Min(12, _dirtyBuf.Count - start);
             _session.SendPeer(CoopMessage.EntitySnapshot, reliable, w =>
             {
                 w.Write(scene); w.Write(wave); w.Write((byte)count);
                 for (int i = start; i < start + count; i++)
                 {
-                    var e = dirty[i];
+                    var (e, mask) = _dirtyBuf[i];
                     w.Write(e.NetId);
                     w.Write(e.TargetGuest);
-                    byte mask = 0;
-                    for (int a = 0; a < e.Aspects.Count; a++)
-                        if (e.Aspects[a].HasDirtyState(e, forceFull)) mask |= (byte)e.Aspects[a].Mask;
                     w.Write(mask);
                     for (int a = 0; a < e.Aspects.Count; a++)
                         if ((mask & (byte)e.Aspects[a].Mask) != 0) e.Aspects[a].WriteState(e, w);
@@ -687,7 +691,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (localPlayer == null || localHealth == null) return;
 
         float now = Time.realtimeSinceStartup;
-        var activePeers = new List<PeerState>();
+        _activePeersBuf.Clear();
         for (int i = 0; i < _session.PeerList.Count; i++)
         {
             var peer = _session.PeerList[i];
@@ -715,10 +719,10 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 if (Vector3.Distance(peer.TargetProxy.transform.position, desired) > 0.75f)
                     peer.TargetProxy.transform.position = desired;
             }
-            activePeers.Add(peer);
+            _activePeersBuf.Add(peer);
         }
 
-        if (activePeers.Count == 0) return;
+        if (_activePeersBuf.Count == 0) return;
 
         _targetTimer += Time.unscaledDeltaTime;
         if (_targetTimer < 0.15f) return;
@@ -727,15 +731,15 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         foreach (var entity in _entities.Values)
         {
             if (entity.Dead || entity.Root == null) continue;
-            PeerState bestPeer = activePeers[0];
-            if (activePeers.Count > 1)
+            PeerState bestPeer = _activePeersBuf[0];
+            if (_activePeersBuf.Count > 1)
             {
                 Vector3 ePos = entity.Root.transform.position;
                 float bestDist = (ePos - bestPeer.TargetProxy.transform.position).sqrMagnitude;
-                for (int i = 1; i < activePeers.Count; i++)
+                for (int i = 1; i < _activePeersBuf.Count; i++)
                 {
-                    float d = (ePos - activePeers[i].TargetProxy.transform.position).sqrMagnitude;
-                    if (d < bestDist) { bestDist = d; bestPeer = activePeers[i]; }
+                    float d = (ePos - _activePeersBuf[i].TargetProxy.transform.position).sqrMagnitude;
+                    if (d < bestDist) { bestDist = d; bestPeer = _activePeersBuf[i]; }
                 }
             }
             entity.GetAspect<AIControlAspect>()?.UpdateHostTarget(entity, localPlayer.transform, bestPeer.TargetProxy.transform);

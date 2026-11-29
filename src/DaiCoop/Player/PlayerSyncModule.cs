@@ -40,6 +40,12 @@ internal sealed class PlayerSyncModule : ICoopModule
     private float _sendTimer;
     private float _healthSendTimer;
     private bool _deathSent;
+    private Vector3 _lastSentPos;
+    private float _lastSentYaw;
+    private float _idleTimer;
+    private const float IdlePosSqThreshold = 0.0004f; // 2cm
+    private const float IdleAngleThreshold = 1.0f;    // 1 degree
+    private const float ForceResendInterval = 0.5f;
     private bool _remoteDeathRequested;
     private string _lastSentWeapon = string.Empty;
     private bool _dummyMode;
@@ -357,6 +363,16 @@ internal sealed class PlayerSyncModule : ICoopModule
         _local.GetViewAngles(out float yaw, out float pitch);
         var p = _local.LocalPlayer;
         bool isAiming = IsLocalAiming();
+
+        bool moved = (pos - _lastSentPos).sqrMagnitude >= IdlePosSqThreshold
+                  || Mathf.Abs(Mathf.DeltaAngle(yaw, _lastSentYaw)) >= IdleAngleThreshold;
+        _idleTimer += Time.deltaTime;
+        if (!moved && _idleTimer < ForceResendInterval) return;
+
+        _idleTimer = 0f;
+        _lastSentPos = pos;
+        _lastSentYaw = yaw;
+
         _session.SendPeer(CoopMessage.PlayerTransform, false, w =>
         {
             w.Write(SceneManager.GetActiveScene().name);

@@ -1,4 +1,5 @@
 using System.IO;
+using DaiCoop.Core;
 using UnityEngine;
 
 namespace DaiCoop.Sync.Aspects;
@@ -11,6 +12,8 @@ internal sealed class TransformSyncAspect : ISyncAspect
 
     private Vector3 _targetPos;
     private Quaternion _targetRot = Quaternion.identity;
+    private Vector3 _receivedVel;   // estimated velocity between last two received snapshots
+    private float _receivedAt;
     private bool _hasTarget;
     private float _lastSampleTime;
     private Vector3 _lastSamplePos;
@@ -78,7 +81,26 @@ internal sealed class TransformSyncAspect : ISyncAspect
         var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         var rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         if (!float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)) return;
-        _targetPos = pos;
+
+        float now = Time.realtimeSinceStartup;
+        if (_hasTarget)
+        {
+            // Estimate velocity from the two most recent snapshots (horizontal only - Y is driven by animation/physics)
+            float elapsed = now - _receivedAt;
+            if (elapsed > 0.005f && elapsed < 0.5f)
+            {
+                Vector3 delta = pos - _targetPos;
+                delta.y = 0f;
+                _receivedVel = delta / elapsed;
+            }
+        }
+        _receivedAt = now;
+
+        // Apply dead-reckoning: shift target ahead by half RTT to compensate for network latency.
+        // Clamped to 150ms max so a momentarily spiked RTT doesn't overshoot into walls.
+        float halfRttSec = Mathf.Clamp(CoopManager.Instance?.Metrics?.RttMilliseconds ?? 0f, 0f, 300f) * 0.0005f;
+        _targetPos = pos + _receivedVel * halfRttSec;
+        _targetPos.y = pos.y; // keep Y authoritative; horizontal extrapolation only
         _targetRot = rot;
         _hasTarget = true;
     }

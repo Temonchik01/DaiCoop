@@ -20,6 +20,11 @@ internal static class CoopTransport
     private static bool _sendBufferBusy;
     private static IntPtr _networking;
 
+    // Reusable reader for TryRead - avoids allocating MemoryStream + BinaryReader on every packet.
+    // Safe because all handlers in PacketRouter.Dispatch are synchronous within a single PollPeerPackets frame.
+    private static readonly MemoryStream _receiveStream = new(ReceiveBuffer, 0, MaxPacketSize, writable: false, publiclyVisible: true);
+    private static readonly BinaryReader _sharedReader = new(_receiveStream, System.Text.Encoding.UTF8, leaveOpen: true);
+
     internal static long PacketsSent;
     internal static long PacketsReceived;
     internal static long SendFailures;
@@ -183,22 +188,23 @@ internal static class CoopTransport
             CoopLog.ThrottledWarn("NET", "bad_sender", 3f, $"Dropped P2P packet: sender={sender} read={read}/{size} peers={session.Peers.Count}");
             return false;
         }
-        var stream = new MemoryStream(ReceiveBuffer, 0, (int)read, false);
-        var reader = new BinaryReader(stream);
-        uint magic = reader.ReadUInt32();
-        byte version = reader.ReadByte();
-        ulong pktLobby = reader.ReadUInt64();
+
+        // Reuse static reader - safe because all Dispatch handlers run synchronously in the same frame.
+        _receiveStream.SetLength(read);
+        _receiveStream.Seek(0, System.IO.SeekOrigin.Begin);
+        uint magic = _sharedReader.ReadUInt32();
+        byte version = _sharedReader.ReadByte();
+        ulong pktLobby = _sharedReader.ReadUInt64();
         if (magic != Magic || version != Version || pktLobby != lobby.m_SteamID)
         {
             DroppedPackets++;
             CoopLog.ThrottledWarn("NET", "bad_header", 3f, $"Dropped P2P packet: magic=0x{magic:X8} ver={version} (expected {Version}) lobby={pktLobby}");
-            reader.Dispose();
             return false;
         }
         senderId = new CSteamID(sender);
-        type = (CoopMessage)reader.ReadByte();
-        sequence = reader.ReadUInt32();
-        payload = reader;
+        type = (CoopMessage)_sharedReader.ReadByte();
+        sequence = _sharedReader.ReadUInt32();
+        payload = _sharedReader;
         PacketsReceived++;
         return true;
     }
