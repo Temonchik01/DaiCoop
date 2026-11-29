@@ -2,11 +2,11 @@
 
 Co-op multiplayer mod for **Daisen** built on **BepInEx 6 (Unity IL2CPP, .NET 8)** using **Steamworks P2P** networking (`steam_api64.dll`).
 
-Current mod version: `0.18.0` (protocol version `24`).
+Current mod version: `0.18.0` (protocol version `27`).
 
 ## Architecture & Repository Structure
 
-DaiCoop uses a universal **NetworkEntity + ISyncAspect** engine (`src/DaiCoop/Sync/`) so enemies, NPCs, props, and `MoveTool` objects automatically synchronize via composable aspects (`Transform`, `Physics`, `Health`, `HonamiAnimator`, `Combat`, `AI`) without writing per-component networking boilerplate.
+DaiCoop uses a universal **NetworkEntity + ISyncAspect** engine (`src/DaiCoop/Sync/`) so enemies, NPCs, props, and `MoveTool` objects automatically synchronize via composable aspects (`Transform`, `Physics`, `Health`, `HonamiAnimator`, `Combat`, `AI`, `AiState`, `RemoteBody`) without writing per-component networking boilerplate.
 
 ```text
 DaiCoop/

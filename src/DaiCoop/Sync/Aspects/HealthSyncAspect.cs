@@ -70,16 +70,22 @@ internal sealed class HealthSyncAspect : ISyncAspect
         if (Health == null || entity.Dead) return;
         if (!alive)
         {
-            if (!DamageUnblocked) { Health.UnblockDamage(); DamageUnblocked = true; }
-            Health.Damage(Math.Max(10000, Health.CurrentHealth + 1000), null);
-            if (Health.CurrentHealth <= 0)
-            {
-                entity.Dead = true;
-                Plugin.Log.LogInfo($"[COOP SYNC] Guest entity {entity.NetId} ({entity.Kind}) died with host");
-            }
+            ApplyRemoteDeath(entity);
             return;
         }
         if (hp > 0) Health.currentHealth = hp;
+    }
+
+    public void ApplyRemoteDeath(NetworkEntity entity)
+    {
+        if (Health == null || entity.Dead) return;
+        if (!DamageUnblocked) { Health.UnblockDamage(); DamageUnblocked = true; }
+        Health.Damage(Math.Max(10000, Health.CurrentHealth + 1000), null);
+        if (Health.CurrentHealth <= 0)
+        {
+            entity.Dead = true;
+            Plugin.Log.LogInfo($"[COOP SYNC] Guest entity {entity.NetId} ({entity.Kind}) died with host");
+        }
     }
 
     public void TickLocal(NetworkEntity entity, float dt) { }

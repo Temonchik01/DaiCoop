@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using DaiCoop.Core;
 using Daisen.Enemy;
 using Daisen.Service;
@@ -12,10 +14,16 @@ namespace DaiCoop.Patches;
 public static class CoopEnemyActualHitPatch
 {
     public static void Prefix(Health __instance, int value, GameObject damagedBy,
-        Vector3 hitPoint, Vector3 hitNormal, bool hasHitData)
+        Vector3 hitPoint, Vector3 hitNormal, bool hasHitData, out bool __state)
     {
+        __state = __instance.IsAlive;
         try { CoopManager.Instance?.Entities.OnGuestActualEnemyHit(__instance, value, damagedBy, hitPoint, hitNormal, hasHitData); }
         catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HIT] Capture: {ex.Message}"); }
+    }
+
+    public static void Postfix(Health __instance, bool __state)
+    {
+        if (__state && !__instance.IsAlive) CoopManager.Instance?.Entities.OnHealthDied(__instance);
     }
 }
 
@@ -40,9 +48,66 @@ public static class CoopMannequinAnimationPatch
         CoopManager.Instance?.Entities.OnGuestAnimationLateUpdate(__instance);
 }
 
+// State changes are polled; these are the places Daisen re-notifies a state it never left.
+[HarmonyPatch(typeof(InfantrymanAnimation), nameof(InfantrymanAnimation.OnStateEnter))]
+public static class CoopInfantryStateRepeatPatch
+{
+    public static void Postfix(InfantrymanAnimation __instance) =>
+        CoopManager.Instance?.Entities.OnHostStateRepeated(__instance);
+}
+
+[HarmonyPatch(typeof(ArcDronePatamorph), nameof(ArcDronePatamorph.CreateShotgunProjectiles))]
+public static class CoopArcDroneShotgunRepeatPatch
+{
+    public static void Postfix(ArcDronePatamorph __instance) =>
+        CoopManager.Instance?.Entities.OnHostStateRepeated(__instance);
+}
+
+// Every way a ProjectileShoot can fire; a remote copy only fires through the owner's ProjectileSpawn replay.
+[HarmonyPatch]
+public static class CoopRemoteProjectileGatePatch
+{
+    public static IEnumerable<MethodBase> TargetMethods()
+    {
+        var t = typeof(ProjectileShoot);
+        var methods = new[]
+        {
+            AccessTools.Method(t, nameof(ProjectileShoot.Launch), new[] { typeof(GameObject) }),
+            AccessTools.Method(t, nameof(ProjectileShoot.Launch), new[] { typeof(Il2CppSystem.Collections.Generic.List<GameObject>), typeof(Vector3) }),
+            AccessTools.Method(t, nameof(ProjectileShoot.ShootSingle)),
+            AccessTools.Method(t, nameof(ProjectileShoot.ShootHoming)),
+            AccessTools.Method(t, nameof(ProjectileShoot.ShootCircle)),
+            AccessTools.Method(t, nameof(ProjectileShoot.ShootSquare)),
+            AccessTools.Method(t, nameof(ProjectileShoot.ShootCircleRadial)),
+            AccessTools.Method(t, nameof(ProjectileShoot.ShootSquareRadial))
+        };
+        // A null target fails PatchAll for the whole mod, so a renamed overload only loses its own gate.
+        foreach (var m in methods)
+        {
+            if (m != null) yield return m;
+            else Plugin.Log.LogWarning("[COOP PATCH] ProjectileShoot fire method not found; its remote gate is skipped");
+        }
+    }
+
+    public static bool Prefix(ProjectileShoot __instance) =>
+        CoopManager.Instance?.Entities.ShouldBlockRemoteOutput(__instance) != true;
+}
+
+// Infantryman keeps its loaded projectiles in its own list and recycles them on exit,
+// which would pull the owner's replayed volley back into the pool mid-flight.
+[HarmonyPatch(typeof(Infantryman), nameof(Infantryman.CreateProjectile))]
+public static class CoopInfantryCreateProjectilePatch
+{
+    public static bool Prefix(Infantryman __instance) =>
+        CoopManager.Instance?.Entities.ShouldBlockRemoteOutput(__instance) != true;
+}
+
 [HarmonyPatch(typeof(RaycastShoot), nameof(RaycastShoot.UseRaycast))]
 public static class CoopEnemyRaycastPatch
 {
+    public static bool Prefix(RaycastShoot __instance) =>
+        CoopManager.Instance?.Entities.ShouldBlockRemoteOutput(__instance) != true;
+
     public static void Postfix(RaycastShoot __instance) =>
         CoopManager.Instance?.Entities.OnHostRaycast(__instance);
 }
@@ -61,9 +126,13 @@ public static class CoopProjectilePreparePatch
         CoopManager.Instance?.Entities.OnProjectilePrepared(__instance, projectileObj, pool);
 }
 
+// Melee damage to remote players is sent by the owner as MeleePlayerDamage.
 [HarmonyPatch(typeof(AreaRaycastShoot), nameof(AreaRaycastShoot.UseAreaAttack))]
 public static class CoopAreaAttackPatch
 {
+    public static bool Prefix(AreaRaycastShoot __instance) =>
+        CoopManager.Instance?.Entities.ShouldBlockRemoteOutput(__instance) != true;
+
     public static void Postfix(AreaRaycastShoot __instance) =>
         CoopManager.Instance?.Entities.OnHostAreaAttack(__instance);
 }

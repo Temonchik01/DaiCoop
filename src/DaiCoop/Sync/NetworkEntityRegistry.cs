@@ -9,6 +9,7 @@ using Daisen.Enemy;
 using Daisen.Player;
 using Daisen.Service;
 using Daisen.Services;
+using Il2CppInterop.Runtime.InteropTypes;
 using Steamworks;
 using UnityEngine;
 
@@ -19,7 +20,9 @@ internal enum EntityEventKind : byte
     GuestHit = 1,
     ProjectileSpawn = 2,
     Raycast = 3,
-    MeleePlayerDamage = 4
+    MeleePlayerDamage = 4,
+    AiState = 5,
+    Death = 6
 }
 
 // Single universal synchronization registry for ALL networked objects:
@@ -50,6 +53,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
 
     private string _boundScene;
     private float _snapshotTimer;
+    private bool _replaying;
     private float _reliableTimer;
     private float _candidateTimer;
     private float _targetTimer;
@@ -113,7 +117,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         };
 
         bool localAuth = entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
-        SyncAspectBuilder.AttachDefaultAspects(entity, localAuth);
+        SyncAspectBuilder.AttachDefaultAspects(entity, localAuth, SendAiState);
 
         _entities[netId] = entity;
         _rootToNetId[root.Pointer] = netId;
@@ -481,7 +485,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
     {
         _session.SendToPeer(peer, CoopMessage.EntitySnapshot, true, w =>
         {
-            w.Write(scene); w.Write(wave); w.Write((byte)1);
+            w.Write(scene); w.Write(wave); w.Write((byte)1); w.Write(Time.realtimeSinceStartup);
             w.Write(netId);
             w.Write(false); // targetGuest
             w.Write((byte)SyncAspectMask.Health);
@@ -524,8 +528,10 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (_entities.TryGetValue(netId, out var entity))
         {
             var go = entity.Root;
+            bool dead = entity.Dead;
             UnregisterEntity(netId);
-            if (go != null) UnityEngine.Object.Destroy(go);
+            // A dead entity is mid death effects (explosion, dissolve); Daisen destroys it when they finish.
+            if (go != null && !dead) UnityEngine.Object.Destroy(go);
         }
     }
 
@@ -583,13 +589,14 @@ internal sealed class NetworkEntityRegistry : ICoopModule
 
         bool reliable = forceFull || hasNewDeath;
         int wave = _getActiveWave();
+        float sentAt = Time.realtimeSinceStartup;
         for (int offset = 0; offset < _dirtyBuf.Count; offset += 12)
         {
             int start = offset;
             int count = Math.Min(12, _dirtyBuf.Count - start);
             _session.SendPeer(CoopMessage.EntitySnapshot, reliable, w =>
             {
-                w.Write(scene); w.Write(wave); w.Write((byte)count);
+                w.Write(scene); w.Write(wave); w.Write((byte)count); w.Write(sentAt);
                 for (int i = start; i < start + count; i++)
                 {
                     var (e, mask) = _dirtyBuf[i];
@@ -608,6 +615,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         string scene = reader.ReadString();
         int wave = reader.ReadInt32();
         int count = reader.ReadByte();
+        float sentAt = reader.ReadSingle();
         if (scene != _session.CurrentSceneName || wave != _getActiveWave() || count > 16)
         {
             CoopLog.ThrottledWarn("SYNC", "snap_mismatch", 3f,
@@ -652,6 +660,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 {
                     entity.LastSnapshotSender = senderKey;
                     entity.LastSnapshotSeq = sequence;
+                    entity.LastSnapshotSentAt = sentAt;
                     entity.TargetGuest = targetGuest;
                 }
             }
@@ -677,9 +686,15 @@ internal sealed class NetworkEntityRegistry : ICoopModule
             }
             if ((mask & SyncAspectMask.Animator) != 0)
             {
-                if (remoteApply)
-                    entity.GetAspect<HonamiAnimatorSyncAspect>()?.ReadState(entity, reader);
-                else { reader.ReadSingle(); reader.ReadBoolean(); if (reader.ReadBoolean()) reader.ReadString(); reader.ReadString(); reader.ReadInt32(); }
+                var animAspect = remoteApply ? entity.GetAspect<HonamiAnimatorSyncAspect>() : null;
+                if (animAspect != null) animAspect.ReadState(entity, reader);
+                else HonamiAnimatorSyncAspect.SkipState(reader);
+            }
+            if ((mask & SyncAspectMask.AiState) != 0)
+            {
+                var aiAspect = remoteApply ? entity.GetAspect<AiStateSyncAspect>() : null;
+                if (aiAspect != null) aiAspect.ReadState(entity, reader);
+                else AiStateSyncAspect.SkipState(reader);
             }
         }
     }
@@ -851,6 +866,58 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         }
     }
 
+    public void OnHostStateRepeated(Component c)
+    {
+        var entity = FindAuthoritativeEntity(c);
+        if (entity != null) entity.GetAspect<AiStateSyncAspect>()?.ReportRepeat(entity);
+    }
+
+    private void SendAiState(NetworkEntity entity, byte id, bool repeat)
+    {
+        if (!_session.PeerReady) return;
+        _session.SendPeer(CoopMessage.EntityEvent, true, w =>
+        {
+            w.Write(_session.CurrentSceneName); w.Write((byte)EntityEventKind.AiState);
+            w.Write(entity.NetId); w.Write(id); w.Write(repeat);
+        });
+    }
+
+    // Polling health at snapshot rate missed enemies that destroy themselves the frame after dying.
+    public void OnHealthDied(Health health)
+    {
+        var entity = FindAuthoritativeEntity(health);
+        if (entity == null) return;
+        entity.Dead = true;
+        _session.SendPeer(CoopMessage.EntityEvent, true, w =>
+        {
+            w.Write(_session.CurrentSceneName); w.Write((byte)EntityEventKind.Death); w.Write(entity.NetId);
+        });
+    }
+
+    private NetworkEntity FindAuthoritativeEntity(Component c)
+    {
+        if (!_session.PeerReady || c == null) return null;
+        var entity = FindEntityForTransform(c.transform);
+        return entity != null && !entity.Dead && entity.Root != null
+            && entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID) ? entity : null;
+    }
+
+    // Attacks of a remote copy belong to its owner; only replays of the owner's attacks may pass.
+    public bool ShouldBlockRemoteOutput(Component c)
+    {
+        if (_replaying || c == null) return false;
+        var entity = FindEntityForTransform(c.transform);
+        return entity != null && !entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
+    }
+
+    // Shots from other players knock back only bodies this peer simulates, under Daisen's own rule (gravity bodies only).
+    public bool CanApplyRemoteImpulse(Rigidbody rb)
+    {
+        if (rb == null || rb.isKinematic || !rb.useGravity) return false;
+        var entity = FindEntityForTransform(rb.transform);
+        return entity == null || entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
+    }
+
     public void OnHostMeleeStateEntered(Component owner)
     {
         if (!_session.IsHost || !_session.PeerReady || owner == null) return;
@@ -942,9 +1009,10 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 {
                     var sp = rcList[rSlot].RaycastPoint;
                     var oldPos = sp.position; var oldRot = sp.rotation;
-                    try { sp.SetPositionAndRotation(rPos, rRot); rcList[rSlot].UseRaycast(); }
-                    finally { sp.SetPositionAndRotation(oldPos, oldRot); }
+                    try { _replaying = true; sp.SetPositionAndRotation(rPos, rRot); rcList[rSlot].UseRaycast(); }
+                    finally { _replaying = false; sp.SetPositionAndRotation(oldPos, oldRot); }
                 }
+                entity.GetAspect<AiStateSyncAspect>()?.OnRemoteRaycast(rPos, rRot);
                 break;
 
             case EntityEventKind.MeleePlayerDamage:
@@ -955,7 +1023,33 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 if (localHealth == null || localHealth.IsDead || meleeDmg <= 0 || meleeDmg > 10000) return;
                 localHealth.Damage(meleeDmg, entity.Root);
                 break;
+
+            case EntityEventKind.AiState:
+                byte aiState = reader.ReadByte();
+                bool aiRepeat = reader.ReadBoolean();
+                if (entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID)) return;
+                entity.GetAspect<AiStateSyncAspect>()?.ApplyRemote(entity, aiState, aiRepeat);
+                break;
+
+            case EntityEventKind.Death:
+                if (entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID)) return;
+                entity.GetAspect<HealthSyncAspect>()?.ApplyRemoteDeath(entity);
+                break;
         }
+    }
+
+    private static GameObject TakeHeldProjectile(ProjectileShoot shooter, ObjectPool pool)
+    {
+        var held = shooter._activeProjectiles;
+        if (held == null) return null;
+        for (int i = 0; i < held.Count; i++)
+        {
+            var go = held[i];
+            if (go == null) continue;
+            var proj = go.GetComponent<BaseProjectTile>();
+            if (proj != null && proj._myPool != null && proj._myPool.Pointer == pool.Pointer) return go;
+        }
+        return null;
     }
 
     private void ReplayGuestProjectile(NetworkEntity entity, int slot, int prefabIdx, bool targetGuest,
@@ -969,20 +1063,30 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         var prefab = prefabs[prefabIdx].Prefab;
         var pool = shooter.GetPoolForPrefab(prefab);
         if (pool == null) { shooter.InitializePools(); pool = shooter.GetPoolForPrefab(prefab); }
-        var go = pool?.Get(pos, rot);
-        if (go == null) return;
-        shooter.PrepareProjectile(go, pool, force);
+        // Drones hold their orbs at the shoot point before firing; launch the held one so it leaves from where it was shown.
+        var go = pool != null ? TakeHeldProjectile(shooter, pool) : null;
+        bool fromHeld = go != null;
+        if (!fromHeld)
+        {
+            go = pool?.Get(pos, rot);
+            if (go == null) return;
+            shooter.PrepareProjectile(go, pool, force);
+        }
         var proj = go.GetComponentInChildren<BaseProjectTile>();
         if (proj == null) { pool.Return(go); return; }
         proj.SetAttacker(entity.Root);
-        shooter.Launch(go);
+        try { _replaying = true; shooter.Launch(go); }
+        finally { _replaying = false; }
         proj.SetAttacker(entity.Root);
-        proj.transform.SetPositionAndRotation(pos, rot);
+        // A held orb leaves from where this peer shows the drone, which trails the host by the interpolation delay.
+        if (fromHeld) proj.transform.rotation = rot;
+        else proj.transform.SetPositionAndRotation(pos, rot);
         if (vel.sqrMagnitude > 0.01f) proj.SetVelocity(vel);
         if (homing)
         {
             Transform target = targetGuest ? _getLocalPlayer()?.transform : _getRemoteVisualRoot(_session.HostSteamId);
             if (target != null) proj.SetHomingTarget(target, turn, accel);
         }
+        entity.GetAspect<AiStateSyncAspect>()?.OnRemoteProjectileLaunched();
     }
 }
