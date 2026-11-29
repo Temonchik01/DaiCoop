@@ -14,6 +14,12 @@ internal sealed class AIControlAspect : ISyncAspect
     private bool _targetRejected;
     private float _targetChangedAt;
 
+    // Visibility cache - recomputed at most once every 6 frames (~100ms @ 60fps)
+    private bool _cachedHostVisible;
+    private bool _cachedGuestVisible;
+    private int _hostVisFrame = -100;
+    private int _guestVisFrame = -100;
+
     public SyncAspectMask Mask => SyncAspectMask.AI;
 
     public AIControlAspect(IEnemyProfile profile)
@@ -73,12 +79,38 @@ internal sealed class AIControlAspect : ISyncAspect
             float hostDist = (entity.Root.transform.position - host.position).sqrMagnitude;
             float guestDist = (entity.Root.transform.position - guest.position).sqrMagnitude;
             Transform eye = vision.eyePoint != null ? vision.eyePoint : entity.Root.transform;
-            bool hostVisible = IsVisible(eye, host.position, vision.VisionData, vision.obstacleMask);
-            bool guestVisible = IsVisible(eye, guest.position, vision.VisionData, vision.obstacleMask);
+
+            // Recompute each player's visibility at most once every 6 frames.
+            // StickyTarget enemies don't need visibility re-checks after assignment.
+            bool sticky = _profile != null && _profile.StickyTarget;
+            int frame = Time.frameCount;
+            const int cacheFrames = 6;
+
+            bool hostVisible, guestVisible;
+            if (sticky && _targetAssigned)
+            {
+                hostVisible = _cachedHostVisible;
+                guestVisible = _cachedGuestVisible;
+            }
+            else
+            {
+                if (frame - _hostVisFrame >= cacheFrames)
+                {
+                    _cachedHostVisible = IsVisible(eye, host.position, vision.VisionData, vision.obstacleMask);
+                    _hostVisFrame = frame;
+                }
+                if (frame - _guestVisFrame >= cacheFrames)
+                {
+                    _cachedGuestVisible = IsVisible(eye, guest.position, vision.VisionData, vision.obstacleMask);
+                    _guestVisFrame = frame;
+                }
+                hostVisible = _cachedHostVisible;
+                guestVisible = _cachedGuestVisible;
+            }
+
             if (!_targetAssigned && !hostVisible && !guestVisible) return;
 
             bool preferFar = _profile != null && _profile.PrefersFarTarget;
-            bool sticky = _profile != null && _profile.StickyTarget;
             bool desiredGuest = guestVisible && (!hostVisible || (preferFar ? guestDist > hostDist : guestDist < hostDist));
             if (sticky && _targetAssigned) desiredGuest = entity.TargetGuest;
             if (_targetAssigned && !sticky && desiredGuest != entity.TargetGuest)

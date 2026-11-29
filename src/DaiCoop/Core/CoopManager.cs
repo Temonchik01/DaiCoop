@@ -37,6 +37,7 @@ public sealed class CoopManager : MonoBehaviour
     private readonly List<ICoopModule> _modules = new();
     private PacketRouter _router;
     private SteamLobbyService _lobby;
+    internal NetworkMetrics Metrics => _metrics;
     private NetworkMetrics _metrics;
     private PartnerNativeHud _partnerNativeHud;
     private CoopHud _hud;
@@ -341,36 +342,33 @@ public sealed class CoopManager : MonoBehaviour
             int processed = 0;
             for (; processed < 128 && CoopTransport.TryRead(Session, out var sender, out var type, out uint seq, out var reader); processed++)
             {
-                using (reader)
+                var peer = Session.GetPeer(sender);
+                if (peer == null) continue;
+                peer.LastPacketTime = Time.realtimeSinceStartup;
+                if (type == CoopMessage.Hello)
                 {
-                    var peer = Session.GetPeer(sender);
-                    if (peer == null) continue;
-                    peer.LastPacketTime = Time.realtimeSinceStartup;
-                    if (type == CoopMessage.Hello)
+                    if (!peer.PeerReady)
                     {
-                        if (!peer.PeerReady)
+                        peer.PeerReady = true;
+                        if (peer.Visual == null && LocalPlayer.LocalPlayer != null)
+                            PlayerSync.SpawnRemoteVisualForPeer(peer);
+                        Session.SendToPeer(peer, CoopMessage.Hello, true);
+                        PlayerSync.ResendWeaponTo(peer);
+                        Session.StatusText = Session.PeerList.Count == 1
+                            ? $"P2P з {peer.Name} готовий"
+                            : $"P2P готовий ({Session.PeerList.Count + 1}/{Session.MaxLobbyPlayers})";
+                        CoopLog.Info("SESSION", $"P2P connected to {peer.Name} ({peer.SteamId.m_SteamID}), protocol v{CoopTransport.Version}, peers={Session.PeerList.Count}");
+                        if (Session.IsHost)
                         {
-                            peer.PeerReady = true;
-                            if (peer.Visual == null && LocalPlayer.LocalPlayer != null)
-                                PlayerSync.SpawnRemoteVisualForPeer(peer);
-                            Session.SendToPeer(peer, CoopMessage.Hello, true);
-                            PlayerSync.ResendWeaponTo(peer);
-                            Session.StatusText = Session.PeerList.Count == 1
-                                ? $"P2P з {peer.Name} готовий"
-                                : $"P2P готовий ({Session.PeerList.Count + 1}/{Session.MaxLobbyPlayers})";
-                            CoopLog.Info("SESSION", $"P2P connected to {peer.Name} ({peer.SteamId.m_SteamID}), protocol v{CoopTransport.Version}, peers={Session.PeerList.Count}");
-                            if (Session.IsHost)
-                            {
-                                SceneSync.SendHostCurrentScene(peer);
-                                Hub.OnPeerConnected();
-                            }
+                            SceneSync.SendHostCurrentScene(peer);
+                            Hub.OnPeerConnected();
                         }
-                        continue;
                     }
-                    if (!peer.PeerReady) continue;
-                    try { _router.Dispatch(sender, type, seq, reader); }
-                    catch (Exception ex) { CoopLog.Exception("NET", $"Dispatch {type} from {peer.Name} seq={seq}", ex); }
+                    continue;
                 }
+                if (!peer.PeerReady) continue;
+                try { _router.Dispatch(sender, type, seq, reader); }
+                catch (Exception ex) { CoopLog.Exception("NET", $"Dispatch {type} from {peer.Name} seq={seq}", ex); }
             }
             if (processed >= 128)
                 CoopLog.ThrottledWarn("NET", "poll_cap_128", 2f, "PollPeerPackets hit 128 packets/frame cap (queue backlog)");

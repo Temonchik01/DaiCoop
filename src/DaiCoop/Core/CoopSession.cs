@@ -118,15 +118,7 @@ internal sealed class CoopSession
     public bool SendPeer(CoopMessage type, bool reliable, Action<BinaryWriter> payload = null)
     {
         if (!HasPartner) return false;
-        try
-        {
-            return CoopTransport.SendBatch(_peerList, CurrentLobby, type, reliable, payload);
-        }
-        catch (Exception ex)
-        {
-            Plugin.Log.LogError($"[COOP P2P] Broadcast {type}: {ex.Message}");
-            return false;
-        }
+        return CoopTransport.SendBatch(_peerList, CurrentLobby, type, reliable, payload);
     }
 
     public bool SendToHost(CoopMessage type, bool reliable, Action<BinaryWriter> payload = null)
@@ -145,15 +137,7 @@ internal sealed class CoopSession
     public bool SendToPeer(PeerState peer, CoopMessage type, bool reliable, Action<BinaryWriter> payload = null)
     {
         if (peer == null || !HasLobby) return false;
-        try
-        {
-            return CoopTransport.Send(peer.SteamId, CurrentLobby, type, ++peer.SendSequence, reliable, payload);
-        }
-        catch (Exception ex)
-        {
-            Plugin.Log.LogError($"[COOP P2P] Send {type} to {peer.SteamId.m_SteamID}: {ex.Message}");
-            return false;
-        }
+        return CoopTransport.Send(peer.SteamId, CurrentLobby, type, ++peer.SendSequence, reliable, payload);
     }
 
     public void Reset()

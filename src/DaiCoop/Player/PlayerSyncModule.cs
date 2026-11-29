@@ -40,6 +40,18 @@ internal sealed class PlayerSyncModule : ICoopModule
     private float _sendTimer;
     private float _healthSendTimer;
     private bool _deathSent;
+    private Vector3 _lastSentPos;
+    private float _lastSentYaw;
+    private float _lastSentPitch;
+    private bool _lastSentSit;
+    private bool _lastSentRun;
+    private bool _lastSentGrounded;
+    private bool _lastSentAim;
+    private bool _lastSentFlashlight;
+    private float _idleTimer;
+    private const float IdlePosSqThreshold = 0.0004f; // 2cm
+    private const float IdleAngleThreshold = 1.0f;    // 1 degree
+    private const float ForceResendInterval = 0.5f;
     private bool _remoteDeathRequested;
     private string _lastSentWeapon = string.Empty;
     private bool _dummyMode;
@@ -357,13 +369,41 @@ internal sealed class PlayerSyncModule : ICoopModule
         _local.GetViewAngles(out float yaw, out float pitch);
         var p = _local.LocalPlayer;
         bool isAiming = IsLocalAiming();
+        bool sit = p.IsSit;
+        bool run = p.IsRunning;
+        bool grounded = p.IsGrounded;
+        bool flashlightOn = _local.IsFlashlightOn(RemoteVisual);
+
+        bool changed = (pos - _lastSentPos).sqrMagnitude >= IdlePosSqThreshold
+                    || Mathf.Abs(Mathf.DeltaAngle(yaw, _lastSentYaw)) >= IdleAngleThreshold
+                    || Mathf.Abs(Mathf.DeltaAngle(pitch, _lastSentPitch)) >= IdleAngleThreshold
+                    || sit != _lastSentSit
+                    || run != _lastSentRun
+                    || grounded != _lastSentGrounded
+                    || isAiming != _lastSentAim
+                    || flashlightOn != _lastSentFlashlight;
+
+        // Use SendInterval (fixed 30Hz tick) for the idle accumulator - not Time.deltaTime which varies by framerate.
+        _idleTimer += SendInterval;
+        if (!changed && _idleTimer < ForceResendInterval) return;
+
+        _idleTimer = 0f;
+        _lastSentPos = pos;
+        _lastSentYaw = yaw;
+        _lastSentPitch = pitch;
+        _lastSentSit = sit;
+        _lastSentRun = run;
+        _lastSentGrounded = grounded;
+        _lastSentAim = isAiming;
+        _lastSentFlashlight = flashlightOn;
+
         _session.SendPeer(CoopMessage.PlayerTransform, false, w =>
         {
             w.Write(SceneManager.GetActiveScene().name);
             w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
             w.Write(yaw); w.Write(pitch);
-            w.Write(p.IsSit); w.Write(p.IsRunning); w.Write(p.IsGrounded);
-            w.Write(_local.IsFlashlightOn(RemoteVisual));
+            w.Write(sit); w.Write(run); w.Write(grounded);
+            w.Write(flashlightOn);
             w.Write(isAiming);
         });
     }
