@@ -51,20 +51,27 @@ internal sealed class SceneSyncModule : ICoopModule
 
     public void RegisterPackets(PacketRouter router)
     {
-        router.Register(CoopMessage.ScenePrepare, (_, r) => HandleScenePrepare(r));
-        router.Register(CoopMessage.HostScene, (_, r) => HandleHostScene(r));
-        router.Register(CoopMessage.SceneAck, (_, r) =>
+        router.Register(CoopMessage.ScenePrepare, (_, _, r) => HandleScenePrepare(r));
+        router.Register(CoopMessage.HostScene, (_, _, r) => HandleHostScene(r));
+        router.Register(CoopMessage.SceneAck, (sender, _, r) =>
         {
             if (_session.IsHost && r.ReadString() == _session.SessionScene)
-                Plugin.Log.LogInfo($"[COOP SCENE] Guest loader started for {_session.SessionScene}");
+            {
+                var peer = _session.GetPeer(sender);
+                Plugin.Log.LogInfo($"[COOP SCENE] Guest {peer?.Name ?? sender.m_SteamID.ToString()} loader started for {_session.SessionScene}");
+            }
         });
-        router.Register(CoopMessage.SceneLoaded, (_, r) =>
+        router.Register(CoopMessage.SceneLoaded, (sender, _, r) =>
         {
             if (r.ReadString() == _session.SessionScene)
             {
-                if (!_session.RemoteSceneLoaded)
-                    Plugin.Log.LogInfo($"[COOP SCENE] Peer loaded {_session.SessionScene}");
-                _session.RemoteSceneLoaded = true;
+                var peer = _session.GetPeer(sender);
+                if (peer != null)
+                {
+                    if (!peer.SceneLoaded)
+                        Plugin.Log.LogInfo($"[COOP SCENE] Peer {peer.Name} loaded {_session.SessionScene}");
+                    peer.SceneLoaded = true;
+                }
             }
         });
     }
@@ -116,7 +123,7 @@ internal sealed class SceneSyncModule : ICoopModule
             if (_guestLoadStarted) return true;
             _guestLoadStarted = true;
             _session.StatusText = $"Завантаження {target}";
-            _session.SendPeer(CoopMessage.SceneAck, true, w => w.Write(target));
+            _session.SendToHost(CoopMessage.SceneAck, true, w => w.Write(target));
             return true;
         }
 
@@ -134,13 +141,18 @@ internal sealed class SceneSyncModule : ICoopModule
             if (_scenePrepareTimer >= 2f)
             {
                 _scenePrepareTimer = 0f;
-                _session.SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
+                for (int i = 0; i < _session.PeerList.Count; i++)
+                {
+                    var peer = _session.PeerList[i];
+                    if (peer.PeerReady && !peer.SceneLoaded)
+                        _session.SendToPeer(peer, CoopMessage.ScenePrepare, true, WriteScenePrepare);
+                }
             }
         }
         CheckSceneReady();
     }
 
-    public void SendHostCurrentScene()
+    public void SendHostCurrentScene(PeerState targetPeer = null)
     {
         if (!_session.IsHost || !_session.PeerReady) return;
         string scene = _session.CurrentSceneName;
@@ -148,7 +160,6 @@ internal sealed class SceneSyncModule : ICoopModule
             || scene == "Disclaimer" || scene == "SplashScreen" || scene == "TrainingSphereEndScreen")
             return;
 
-        // OnPartnerJoined resets Session.BloodstormManager, so re-resolve it from the active arena scene.
         if (_session.BloodstormManager == null && scene != "BloodstormHUB")
             _session.BloodstormManager = UnityEngine.Object.FindObjectOfType<BloodstormManager>();
 
@@ -160,13 +171,19 @@ internal sealed class SceneSyncModule : ICoopModule
                 int currentWave = _session.BloodstormManager.CurrentWave;
                 _hostStartWave = currentWave > 0 ? currentWave : _readHostStartWave();
             }
-            CoopLog.Info("SCENE", $"Syncing joining guest to Bloodstorm {scene}, startWave={_hostStartWave}");
-            _session.SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
+            CoopLog.Info("SCENE", $"Syncing joining guest {(targetPeer != null ? targetPeer.Name : "all")} to Bloodstorm {scene}, startWave={_hostStartWave}");
+            if (targetPeer != null)
+                _session.SendToPeer(targetPeer, CoopMessage.ScenePrepare, true, WriteScenePrepare);
+            else
+                _session.SendPeer(CoopMessage.ScenePrepare, true, WriteScenePrepare);
             return;
         }
 
-        CoopLog.Info("SCENE", $"Syncing joining guest to host scene {scene}");
-        _session.SendPeer(CoopMessage.HostScene, true, w => w.Write(scene));
+        CoopLog.Info("SCENE", $"Syncing joining guest {(targetPeer != null ? targetPeer.Name : "all")} to host scene {scene}");
+        if (targetPeer != null)
+            _session.SendToPeer(targetPeer, CoopMessage.HostScene, true, w => w.Write(scene));
+        else
+            _session.SendPeer(CoopMessage.HostScene, true, w => w.Write(scene));
     }
 
     private void HandleHostScene(BinaryReader reader)
@@ -270,7 +287,7 @@ internal sealed class SceneSyncModule : ICoopModule
         int hostStartWave = reader.BaseStream.Length - reader.BaseStream.Position >= sizeof(int) ? reader.ReadInt32() : 1;
         if (_session.SessionScene == scene)
         {
-            if (_guestLoadStarted) _session.SendPeer(CoopMessage.SceneAck, true, w => w.Write(scene));
+            if (_guestLoadStarted) _session.SendToHost(CoopMessage.SceneAck, true, w => w.Write(scene));
             return;
         }
         if (_session.SessionScene != null) return;

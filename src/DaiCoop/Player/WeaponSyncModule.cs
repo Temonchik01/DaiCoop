@@ -5,6 +5,7 @@ using DaiCoop.Networking;
 using DaiCoop.Visuals;
 using Daisen.Managers;
 using Daisen.Weapon;
+using Steamworks;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -14,7 +15,7 @@ internal sealed class WeaponSyncModule : ICoopModule
 {
     private readonly CoopSession _session;
     private readonly LocalPlayerTracker _local;
-    private readonly Func<RemotePlayerVisual> _getRemoteVisual;
+    private readonly Func<CSteamID, RemotePlayerVisual> _getRemoteVisual;
 
     private IntPtr _capturedWeapon;
     private Vector3 _capturedAimOrigin;
@@ -22,7 +23,7 @@ internal sealed class WeaponSyncModule : ICoopModule
     private IntPtr _trackedOverheatWeapon;
     private bool _wasOverheated;
 
-    public WeaponSyncModule(CoopSession session, LocalPlayerTracker local, Func<RemotePlayerVisual> getRemoteVisual)
+    public WeaponSyncModule(CoopSession session, LocalPlayerTracker local, Func<CSteamID, RemotePlayerVisual> getRemoteVisual)
     {
         _session = session;
         _local = local;
@@ -31,9 +32,9 @@ internal sealed class WeaponSyncModule : ICoopModule
 
     public void RegisterPackets(PacketRouter router)
     {
-        router.Register(CoopMessage.PlayerShot, (_, r) => HandleRemoteShot(r));
-        router.Register(CoopMessage.PlayerOverheat, (_, r) => HandleRemoteOverheat(r));
-        router.Register(CoopMessage.PlayerInspect, (_, r) => HandleRemoteInspect(r));
+        router.Register(CoopMessage.PlayerShot, (sender, _, r) => HandleRemoteShot(sender, r));
+        router.Register(CoopMessage.PlayerOverheat, (sender, _, r) => HandleRemoteOverheat(sender, r));
+        router.Register(CoopMessage.PlayerInspect, (sender, _, r) => HandleRemoteInspect(sender, r));
     }
 
     public void CaptureLocalWeaponAim(BaseWeapon weapon)
@@ -51,7 +52,7 @@ internal sealed class WeaponSyncModule : ICoopModule
         if (!_session.PeerReady)
         {
             if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
-                _getRemoteVisual()?.PlayShot();
+                _getRemoteVisual(CSteamID.Nil)?.PlayShot();
             return;
         }
         if (_local.LocalPlayer == null) return;
@@ -83,17 +84,18 @@ internal sealed class WeaponSyncModule : ICoopModule
         if (!_session.PeerReady)
         {
             if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
-                _getRemoteVisual()?.PlayOverheat();
+                _getRemoteVisual(CSteamID.Nil)?.PlayOverheat();
             return;
         }
         _session.SendPeer(CoopMessage.PlayerOverheat, true, w => w.Write(SceneManager.GetActiveScene().name));
     }
 
-    private void HandleRemoteOverheat(BinaryReader reader)
+    private void HandleRemoteOverheat(CSteamID sender, BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
-        CoopLog.Info("PARTNER", "Partner weapon overheat");
-        _getRemoteVisual()?.PlayOverheat();
+        var peer = _session.GetPeer(sender);
+        CoopLog.Info("PARTNER", $"{peer?.Name ?? "Partner"} weapon overheat");
+        _getRemoteVisual(sender)?.PlayOverheat();
     }
 
     public void OnLocalWeaponInspect()
@@ -102,25 +104,27 @@ internal sealed class WeaponSyncModule : ICoopModule
         if (!_session.PeerReady)
         {
             if (CoopManager.Instance != null && CoopManager.Instance.PlayerSync.IsDummyActive)
-                _getRemoteVisual()?.PlayInspect();
+                _getRemoteVisual(CSteamID.Nil)?.PlayInspect();
             return;
         }
         _session.SendPeer(CoopMessage.PlayerInspect, true, w => w.Write(SceneManager.GetActiveScene().name));
     }
 
-    private void HandleRemoteInspect(BinaryReader reader)
+    private void HandleRemoteInspect(CSteamID sender, BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
-        CoopLog.Info("PARTNER", "Partner weapon inspect");
-        _getRemoteVisual()?.PlayInspect();
+        var peer = _session.GetPeer(sender);
+        CoopLog.Info("PARTNER", $"{peer?.Name ?? "Partner"} weapon inspect");
+        _getRemoteVisual(sender)?.PlayInspect();
     }
 
-    private void HandleRemoteShot(BinaryReader reader)
+    private void HandleRemoteShot(CSteamID sender, BinaryReader reader)
     {
         if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
         var hitPoint = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-        CoopLog.ThrottledInfo("PARTNER", "remote_shot", 0.5f, $"Partner shot -> {hitPoint:F1}");
-        var visual = _getRemoteVisual();
+        var peer = _session.GetPeer(sender);
+        CoopLog.ThrottledInfo("PARTNER", $"shot_{sender.m_SteamID}", 0.5f, $"{peer?.Name ?? "Partner"} shot -> {hitPoint:F1}");
+        var visual = _getRemoteVisual(sender);
         visual?.PlayShot();
 
         Vector3 startPos = visual?.Root != null

@@ -179,10 +179,16 @@ internal sealed class RemoteWeaponRig
 
         var targetController = handController != null ? handController : _assets.DefaultHandController;
         if (targetController != null && _handsAnimator != null && _handsAnimator.controller != targetController)
-            _handsAnimator.SetController(targetController);
+        {
+            try { _handsAnimator.SetController(targetController); }
+            catch (Exception ex) { Plugin.Log.LogWarning($"[COOP WEAPON] SetController '{normalized}': {ex.Message}"); }
+        }
 
         if (_currentWeaponAnimator != null && _brain != null)
-            _brain.Link(_currentWeaponAnimator);
+        {
+            try { _brain.Link(_currentWeaponAnimator); }
+            catch (Exception ex) { Plugin.Log.LogWarning($"[COOP WEAPON] Brain.Link '{normalized}': {ex.Message}"); }
+        }
 
         Plugin.Log.LogInfo($"[COOP WEAPON] Equipped '{normalized}' on remote player");
     }
@@ -292,13 +298,24 @@ internal sealed class RemoteWeaponRig
     private void ClearCurrentWeapon()
     {
         if (_brain != null && _currentWeaponAnimator != null)
-            _brain.Unlink(_currentWeaponAnimator);
+        {
+            try { _brain.Unlink(_currentWeaponAnimator); }
+            catch (Exception ex) { Plugin.Log.LogWarning($"[COOP WEAPON] Brain.Unlink: {ex.Message}"); }
+        }
         _currentWeaponAnimator = null;
 
         if (_currentWeaponGo != null)
         {
-            UnityEngine.Object.Destroy(_currentWeaponGo);
+            var old = _currentWeaponGo;
             _currentWeaponGo = null;
+            try
+            {
+                // Disable and detach immediately so old HonamiAnimator/processors don't run alongside the new weapon before end-of-frame Destroy.
+                old.SetActive(false);
+                old.transform.SetParent(null, false);
+            }
+            catch { }
+            UnityEngine.Object.Destroy(old);
         }
     }
 

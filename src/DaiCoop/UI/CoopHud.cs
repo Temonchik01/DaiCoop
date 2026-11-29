@@ -14,6 +14,21 @@ namespace DaiCoop.UI;
 internal sealed class CoopHud
 {
     private const int LobbiesPerPage = 3;
+    private const int MaxMenuTeammates = 5;
+    private const int MaxNameplates = 7;
+    private static readonly int[] MaxPlayerOptions = { 2, 3, 4, 6 };
+
+    private static readonly Color DeathRed = new(0.96f, 0.15f, 0.18f, 1f);
+    private static readonly Color NameplateBg = new(0.05f, 0.08f, 0.13f, 0.64f);
+
+    private sealed class NameplateSlot
+    {
+        public GameObject Root;
+        public RectTransform Rt;
+        public Image Bg;
+        public Image Dot;
+        public TextMeshProUGUI Label;
+    }
 
     private readonly CoopSession _session;
     private readonly SteamLobbyService _lobby;
@@ -40,10 +55,14 @@ internal sealed class CoopHud
     private Image _hudHpFillImg;
     private TextMeshProUGUI _hudHpText;
 
-    // Partner death overlay
+    // Partner death overlay (floating red text only)
     private GameObject _deathOverlayRoot;
-    private TextMeshProUGUI _deathTimerText;
-    private RectTransform _deathFillRect;
+    private TextMeshProUGUI _deathShadowText;
+    private TextMeshProUGUI _deathText;
+
+    // Floating teammate nameplates (active when 3+ players are in the lobby)
+    private GameObject _nameplatesRoot;
+    private readonly NameplateSlot[] _nameplates = new NameplateSlot[MaxNameplates];
 
     // Interactive Co-op Menu
     private GameObject _menuRoot;
@@ -56,6 +75,7 @@ internal sealed class CoopHud
     private GameObject _offlineSection;
     private Button _btnPublic;
     private Button _btnFriends;
+    private readonly Button[] _maxPlayerButtons = new Button[MaxPlayerOptions.Length];
     private Button _btnCreateLobby;
 
     // Custom freeze-free Lobby ID input box (no TMP_InputField)
@@ -91,14 +111,14 @@ internal sealed class CoopHud
     private TextMeshProUGUI _lobbyRoleBadgeText;
     private TextMeshProUGUI _lobbyIdText;
     private TextMeshProUGUI _lobbySceneText;
-    private GameObject _partnerPingBadgeGo;
-    private Image _partnerPingBadgeBg;
-    private TextMeshProUGUI _partnerPingText;
-    private TextMeshProUGUI _partnerNameText;
-    private GameObject _partnerHpBarRoot;
-    private RectTransform _partnerHpFillRect;
-    private Image _partnerHpFillImg;
-    private TextMeshProUGUI _partnerHpText;
+    private TextMeshProUGUI _teamCountBadgeText;
+    private readonly GameObject[] _teammateRows = new GameObject[MaxMenuTeammates];
+    private readonly TextMeshProUGUI[] _teammateNames = new TextMeshProUGUI[MaxMenuTeammates];
+    private readonly Image[] _teammatePingBgs = new Image[MaxMenuTeammates];
+    private readonly TextMeshProUGUI[] _teammatePingTexts = new TextMeshProUGUI[MaxMenuTeammates];
+    private readonly RectTransform[] _teammateHpFillRects = new RectTransform[MaxMenuTeammates];
+    private readonly Image[] _teammateHpFillImgs = new Image[MaxMenuTeammates];
+    private readonly TextMeshProUGUI[] _teammateHpTexts = new TextMeshProUGUI[MaxMenuTeammates];
     private GameObject _partnerWaitingTextGo;
 
     // Footer
@@ -106,6 +126,7 @@ internal sealed class CoopHud
 
     // State
     private bool _friendsOnlyLobby;
+    private int _maxPlayers = CoopSession.DefaultMaxPlayers;
     private string _toastText;
     private float _toastUntil;
     private bool _prevCursorShowed;
@@ -167,7 +188,7 @@ internal sealed class CoopHud
         _toastUntil = Time.realtimeSinceStartup + seconds;
     }
 
-    public void Tick(bool pendingRemoteDeath, float partnerDeathAt, int partnerHealth, bool partnerDead)
+    public void Tick(bool pendingRemoteDeath, string deadPartnerName, int partnerHealth, bool partnerDead)
     {
         if (_root == null)
         {
@@ -190,7 +211,7 @@ internal sealed class CoopHud
 
         MaintainMenuInputState();
         _partnerNativeHud?.Tick(ShowHud);
-        UpdateDeathOverlay(pendingRemoteDeath, partnerDeathAt);
+        UpdateDeathOverlay(pendingRemoteDeath, deadPartnerName);
         UpdateCompactHud(partnerHealth, partnerDead);
 
         if (MenuOpen)
@@ -397,11 +418,128 @@ internal sealed class CoopHud
 
         _root.AddComponent<GraphicRaycaster>();
 
+        BuildNameplates(_root.transform);
         BuildCompactHud(_root.transform);
         BuildDeathOverlay(_root.transform);
         BuildCoopMenu(_root.transform);
 
         _fontApplied = CoopUiFactory.ResolveFont() != null;
+    }
+
+    private void BuildNameplates(Transform parent)
+    {
+        _nameplatesRoot = CoopUiFactory.CreateUIObject("NameplatesLayer", parent);
+        CoopUiFactory.Stretch(_nameplatesRoot);
+
+        for (int i = 0; i < MaxNameplates; i++)
+        {
+            var bg = CoopUiFactory.CreatePanel($"Nameplate_{i}", _nameplatesRoot.transform, NameplateBg, rounded: true, raycast: false);
+            var rt = bg.rectTransform;
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0f);
+            rt.anchoredPosition = Vector2.zero;
+            rt.sizeDelta = new Vector2(0f, 24f);
+
+            CoopUiFactory.AddHLayout(bg.gameObject, spacing: 6f, padH: 9, padV: 3, alignment: TextAnchor.MiddleCenter);
+            var fitter = bg.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            fitter.verticalFit = ContentSizeFitter.FitMode.Unconstrained;
+
+            var dotGo = CoopUiFactory.CreateUIObject("Dot", bg.transform);
+            var dot = dotGo.AddComponent<Image>();
+            dot.sprite = CoopUiFactory.CircleSprite;
+            dot.color = CoopUiFactory.StatusOnline;
+            dot.raycastTarget = false;
+            CoopUiFactory.AddLayout(dotGo, preferredHeight: 8f, preferredWidth: 8f);
+
+            var label = CoopUiFactory.CreateText("Name", bg.transform, "", 13f, CoopUiFactory.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+            CoopUiFactory.AddLayout(label.gameObject, preferredHeight: 18f);
+
+            bg.gameObject.SetActive(false);
+            _nameplates[i] = new NameplateSlot
+            {
+                Root = bg.gameObject,
+                Rt = rt,
+                Bg = bg,
+                Dot = dot,
+                Label = label
+            };
+        }
+
+        _nameplatesRoot.SetActive(false);
+    }
+
+    public void UpdateNameplates()
+    {
+        if (_nameplatesRoot == null) return;
+
+        var peers = _session.PeerList;
+        // Show floating nicknames above teammates when there are 3+ players in the lobby (2+ remote peers).
+        bool active = peers.Count >= 2 && !MenuOpen && _session.HasLobby;
+        Camera cam = active ? Camera.main : null;
+        if (!active || cam == null)
+        {
+            if (_nameplatesRoot.activeSelf)
+                _nameplatesRoot.SetActive(false);
+            return;
+        }
+
+        if (!_nameplatesRoot.activeSelf)
+            _nameplatesRoot.SetActive(true);
+
+        int count = Math.Min(peers.Count, MaxNameplates);
+        for (int i = 0; i < MaxNameplates; i++)
+        {
+            var slot = _nameplates[i];
+            if (i >= count)
+            {
+                if (slot.Root.activeSelf) slot.Root.SetActive(false);
+                continue;
+            }
+
+            var peer = peers[i];
+            var visual = peer.Visual;
+            if (visual == null || visual.Root == null || !visual.Root.activeInHierarchy)
+            {
+                if (slot.Root.activeSelf) slot.Root.SetActive(false);
+                continue;
+            }
+
+            Vector3 vp = cam.WorldToViewportPoint(visual.GetNameplateWorldPosition());
+            bool visible = vp.z > 0.35f && vp.z < 65f
+                && vp.x >= -0.05f && vp.x <= 1.05f
+                && vp.y >= -0.05f && vp.y <= 1.05f;
+
+            if (!visible)
+            {
+                if (slot.Root.activeSelf) slot.Root.SetActive(false);
+                continue;
+            }
+
+            if (!slot.Root.activeSelf)
+                slot.Root.SetActive(true);
+
+            var anchor = new Vector2(vp.x, vp.y);
+            slot.Rt.anchorMin = anchor;
+            slot.Rt.anchorMax = anchor;
+            slot.Rt.anchoredPosition = Vector2.zero;
+
+            if (slot.Label.text != peer.Name)
+                slot.Label.text = peer.Name;
+
+            float alpha = vp.z <= 35f ? 1f : Mathf.Clamp01(1f - (vp.z - 35f) / 30f);
+            Color dotColor = peer.Dead
+                ? CoopUiFactory.StatusDanger
+                : (peer.Health >= 0 && peer.Health <= peer.CriticalHealth
+                    ? CoopUiFactory.StatusWarn
+                    : CoopUiFactory.StatusOnline);
+            Color textColor = peer.Dead ? CoopUiFactory.StatusDanger : CoopUiFactory.TextPrimary;
+
+            slot.Bg.color = new Color(NameplateBg.r, NameplateBg.g, NameplateBg.b, NameplateBg.a * alpha);
+            slot.Dot.color = new Color(dotColor.r, dotColor.g, dotColor.b, alpha);
+            slot.Label.color = new Color(textColor.r, textColor.g, textColor.b, alpha);
+        }
     }
 
     private void BuildCompactHud(Transform parent)
@@ -468,34 +606,25 @@ internal sealed class CoopHud
 
     private void BuildDeathOverlay(Transform parent)
     {
-        var panel = CoopUiFactory.CreatePanel("DeathOverlay", parent, CoopUiFactory.BgWindow, rounded: true, raycast: false, outlineColor: CoopUiFactory.StatusDanger);
-        _deathOverlayRoot = panel.gameObject;
-
-        var rt = panel.rectTransform;
-        rt.anchorMin = new Vector2(0.5f, 0.76f);
-        rt.anchorMax = new Vector2(0.5f, 0.76f);
+        _deathOverlayRoot = CoopUiFactory.CreateUIObject("DeathOverlay", parent);
+        var rt = _deathOverlayRoot.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 0.72f);
+        rt.anchorMax = new Vector2(0.5f, 0.72f);
         rt.pivot = new Vector2(0.5f, 0.5f);
-        rt.sizeDelta = new Vector2(520f, 152f);
+        rt.sizeDelta = new Vector2(960f, 80f);
 
-        var topAccent = CoopUiFactory.CreatePanel("TopStripe", panel.transform, CoopUiFactory.StatusDanger, rounded: false, raycast: false);
-        var stripeRt = topAccent.rectTransform;
-        stripeRt.anchorMin = new Vector2(0f, 1f);
-        stripeRt.anchorMax = new Vector2(1f, 1f);
-        stripeRt.pivot = new Vector2(0.5f, 1f);
-        stripeRt.sizeDelta = new Vector2(0f, 5f);
+        _deathShadowText = CoopUiFactory.CreateText(
+            "DeathShadow", _deathOverlayRoot.transform,
+            "НАПАРНИК ЗАГИНУВ", 42f, new Color(0f, 0f, 0f, 0.80f),
+            TextAlignmentOptions.Center, FontStyles.Bold);
+        var shadowRt = CoopUiFactory.Stretch(_deathShadowText.gameObject);
+        shadowRt.anchoredPosition = new Vector2(2f, -2f);
 
-        var content = CoopUiFactory.CreateUIObject("Content", panel.transform);
-        CoopUiFactory.Stretch(content, 24f, 16f, 24f, 18f);
-        CoopUiFactory.AddVLayout(content, spacing: 10f, padH: 0, padV: 0);
-
-        var title = CoopUiFactory.CreateText("Title", content.transform, "НАПАРНИК ПОМЕР", 30f, CoopUiFactory.StatusDanger, TextAlignmentOptions.Center, FontStyles.Bold);
-        CoopUiFactory.AddLayout(title.gameObject, preferredHeight: 40f);
-
-        _deathTimerText = CoopUiFactory.CreateText("Timer", content.transform, "Ви загинете через 5.0 с", 18f, CoopUiFactory.TextPrimary, TextAlignmentOptions.Center);
-        CoopUiFactory.AddLayout(_deathTimerText.gameObject, preferredHeight: 26f);
-
-        CoopUiFactory.CreateProgressBar("DeathBar", content.transform, 14f, out _deathFillRect, out var fillImg, out _);
-        fillImg.color = CoopUiFactory.StatusDanger;
+        _deathText = CoopUiFactory.CreateText(
+            "DeathText", _deathOverlayRoot.transform,
+            "НАПАРНИК ЗАГИНУВ", 42f, DeathRed,
+            TextAlignmentOptions.Center, FontStyles.Bold);
+        CoopUiFactory.Stretch(_deathText.gameObject);
 
         _deathOverlayRoot.SetActive(false);
     }
@@ -623,6 +752,26 @@ internal sealed class CoopHud
             12f, FontStyles.Bold, () => SetLobbyVisibility(true), out _);
         CoopUiFactory.AddLayout(_btnFriends.gameObject, preferredHeight: 28f, preferredWidth: 104f);
 
+        var playersRow = CoopUiFactory.CreateUIObject("MaxPlayersRow", createCard.transform);
+        CoopUiFactory.AddHLayout(playersRow, spacing: 8f, alignment: TextAnchor.MiddleLeft);
+        CoopUiFactory.AddLayout(playersRow, preferredHeight: 28f);
+
+        var playersLabel = CoopUiFactory.CreateText("Label", playersRow.transform, "Макс. гравців:", 13f, CoopUiFactory.TextMuted, TextAlignmentOptions.MidlineLeft);
+        CoopUiFactory.AddLayout(playersLabel.gameObject, preferredHeight: 24f, flexibleWidth: 1f);
+
+        for (int i = 0; i < MaxPlayerOptions.Length; i++)
+        {
+            int count = MaxPlayerOptions[i];
+            bool selected = count == _maxPlayers;
+            _maxPlayerButtons[i] = CoopUiFactory.CreateButton(
+                $"MaxPlayers_{count}", playersRow.transform, count.ToString(),
+                selected ? CoopUiFactory.Accent : CoopUiFactory.Secondary,
+                selected ? CoopUiFactory.AccentHover : CoopUiFactory.SecondaryHover,
+                selected ? CoopUiFactory.AccentPress : CoopUiFactory.SecondaryPress,
+                13f, FontStyles.Bold, () => SetMaxPlayers(count), out _);
+            CoopUiFactory.AddLayout(_maxPlayerButtons[i].gameObject, preferredHeight: 28f, preferredWidth: 46f);
+        }
+
         _btnCreateLobby = CoopUiFactory.CreateButton(
             "CreateLobbyBtn", createCard.transform, "Створити лобі (F1)",
             CoopUiFactory.Accent, CoopUiFactory.AccentHover, CoopUiFactory.AccentPress,
@@ -631,7 +780,7 @@ internal sealed class CoopHud
                 _idInputFocused = false;
                 RefreshIdInputVisual();
                 var type = _friendsOnlyLobby ? ELobbyType.k_ELobbyTypeFriendsOnly : ELobbyType.k_ELobbyTypePublic;
-                _lobby.CreateLobby(type);
+                _lobby.CreateLobby(type, _maxPlayers);
             }, out _);
         CoopUiFactory.AddLayout(_btnCreateLobby.gameObject, preferredHeight: 42f);
 
@@ -837,24 +986,46 @@ internal sealed class CoopHud
         CoopUiFactory.AddHLayout(partnerHeader, spacing: 8f, alignment: TextAnchor.MiddleLeft);
         CoopUiFactory.AddLayout(partnerHeader, preferredHeight: 24f);
 
-        var partnerTitle = CoopUiFactory.CreateText("Title", partnerHeader.transform, "НАПАРНИК", 13f, CoopUiFactory.Accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        var partnerTitle = CoopUiFactory.CreateText("Title", partnerHeader.transform, "КОМАНДА", 13f, CoopUiFactory.Accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         CoopUiFactory.AddLayout(partnerTitle.gameObject, preferredHeight: 22f, flexibleWidth: 1f);
 
-        _partnerPingBadgeBg = CoopUiFactory.CreatePanel("PingBadge", partnerHeader.transform, CoopUiFactory.StatusOnline, rounded: true, raycast: false);
-        _partnerPingBadgeGo = _partnerPingBadgeBg.gameObject;
-        CoopUiFactory.AddLayout(_partnerPingBadgeGo, preferredHeight: 22f, preferredWidth: 74f);
-        _partnerPingText = CoopUiFactory.CreateText("Text", _partnerPingBadgeBg.transform, "0 мс", 11f, CoopUiFactory.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
-        CoopUiFactory.Stretch(_partnerPingText.gameObject);
+        var countBadge = CoopUiFactory.CreatePanel("CountBadge", partnerHeader.transform, CoopUiFactory.Secondary, rounded: true, raycast: false);
+        CoopUiFactory.AddLayout(countBadge.gameObject, preferredHeight: 22f, preferredWidth: 64f);
+        _teamCountBadgeText = CoopUiFactory.CreateText("Text", countBadge.transform, "1/4", 11f, CoopUiFactory.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+        CoopUiFactory.Stretch(_teamCountBadgeText.gameObject);
 
-        _partnerNameText = CoopUiFactory.CreateText("PartnerName", partnerCard.transform, "", 15f, CoopUiFactory.TextPrimary);
-        CoopUiFactory.AddLayout(_partnerNameText.gameObject, preferredHeight: 24f);
+        for (int i = 0; i < MaxMenuTeammates; i++)
+        {
+            var rowPanel = CoopUiFactory.CreatePanel($"TeammateRow_{i}", partnerCard.transform, CoopUiFactory.BgRow, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+            CoopUiFactory.AddVLayout(rowPanel.gameObject, spacing: 5f, padH: 10, padV: 7);
 
-        CoopUiFactory.CreateProgressBar("PartnerHpBar", partnerCard.transform, 24f, out _partnerHpFillRect, out _partnerHpFillImg, out _partnerHpText);
-        _partnerHpBarRoot = _partnerHpFillRect.parent.gameObject;
+            var topLine = CoopUiFactory.CreateUIObject("TopLine", rowPanel.transform);
+            CoopUiFactory.AddHLayout(topLine, spacing: 8f, alignment: TextAnchor.MiddleLeft);
+            CoopUiFactory.AddLayout(topLine, preferredHeight: 20f);
+
+            var nameText = CoopUiFactory.CreateText("Name", topLine.transform, "", 14f, CoopUiFactory.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            CoopUiFactory.AddLayout(nameText.gameObject, preferredHeight: 20f, flexibleWidth: 1f);
+
+            var pingBadge = CoopUiFactory.CreatePanel("PingBadge", topLine.transform, CoopUiFactory.StatusOnline, rounded: true, raycast: false);
+            CoopUiFactory.AddLayout(pingBadge.gameObject, preferredHeight: 20f, preferredWidth: 68f);
+            var pingText = CoopUiFactory.CreateText("Text", pingBadge.transform, "0 мс", 11f, CoopUiFactory.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+            CoopUiFactory.Stretch(pingText.gameObject);
+
+            CoopUiFactory.CreateProgressBar("HpBar", rowPanel.transform, 20f, out var fillRect, out var fillImg, out var hpText);
+
+            rowPanel.gameObject.SetActive(false);
+            _teammateRows[i] = rowPanel.gameObject;
+            _teammateNames[i] = nameText;
+            _teammatePingBgs[i] = pingBadge;
+            _teammatePingTexts[i] = pingText;
+            _teammateHpFillRects[i] = fillRect;
+            _teammateHpFillImgs[i] = fillImg;
+            _teammateHpTexts[i] = hpText;
+        }
 
         var waitingText = CoopUiFactory.CreateText(
             "WaitingText", partnerCard.transform,
-            "Очікування напарника...\nСкопіюйте ID лобі вище та надішліть другу.",
+            "Очікування гравців...\nСкопіюйте ID лобі вище та надішліть друзям.",
             13f, CoopUiFactory.TextMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, wrap: true);
         _partnerWaitingTextGo = waitingText.gameObject;
         CoopUiFactory.AddLayout(_partnerWaitingTextGo, preferredHeight: 40f);
@@ -887,7 +1058,21 @@ internal sealed class CoopHud
         }
     }
 
-    private void UpdateDeathOverlay(bool pendingRemoteDeath, float partnerDeathAt)
+    private void SetMaxPlayers(int maxPlayers)
+    {
+        _maxPlayers = maxPlayers;
+        for (int i = 0; i < MaxPlayerOptions.Length; i++)
+        {
+            bool selected = MaxPlayerOptions[i] == _maxPlayers;
+            CoopUiFactory.SetButtonColors(
+                _maxPlayerButtons[i],
+                selected ? CoopUiFactory.Accent : CoopUiFactory.Secondary,
+                selected ? CoopUiFactory.AccentHover : CoopUiFactory.SecondaryHover,
+                selected ? CoopUiFactory.AccentPress : CoopUiFactory.SecondaryPress);
+        }
+    }
+
+    private void UpdateDeathOverlay(bool pendingRemoteDeath, string deadPartnerName)
     {
         bool show = pendingRemoteDeath && _session.LocalSceneLoaded && _session.SessionScene == _session.CurrentSceneName;
         if (_deathOverlayRoot.activeSelf != show)
@@ -895,9 +1080,19 @@ internal sealed class CoopHud
 
         if (!show) return;
 
-        float remaining = Math.Max(0f, partnerDeathAt - Time.realtimeSinceStartup);
-        _deathTimerText.text = $"Ви загинете через {remaining:0.0} с";
-        _deathFillRect.anchorMax = new Vector2(Mathf.Clamp01(remaining / 5f), 1f);
+        string msg = string.IsNullOrWhiteSpace(deadPartnerName)
+            ? "НАПАРНИК ЗАГИНУВ"
+            : $"{deadPartnerName.ToUpperInvariant()} ЗАГИНУВ";
+
+        if (_deathText.text != msg)
+        {
+            _deathText.text = msg;
+            _deathShadowText.text = msg;
+        }
+
+        float pulse = 0.80f + 0.20f * Mathf.Sin(Time.realtimeSinceStartup * 7.5f);
+        _deathText.color = new Color(DeathRed.r, DeathRed.g, DeathRed.b, pulse);
+        _deathShadowText.color = new Color(0f, 0f, 0f, 0.78f * pulse);
     }
 
     private void UpdateCompactHud(int partnerHealth, bool partnerDead)
@@ -908,16 +1103,25 @@ internal sealed class CoopHud
         if (!ShowHud) return;
 
         bool inLobby = _session.HasLobby;
-        bool hasPartner = _session.HasPartner;
+        var peers = _session.PeerList;
+        int peerCount = peers.Count;
+        bool hasPartner = peerCount > 0;
         bool dummyPreview = !hasPartner && _partnerNativeHud != null && _partnerNativeHud.IsActiveOnScreen;
 
         _hudStatusDot.color = hasPartner
             ? (_session.PeerReady ? CoopUiFactory.StatusOnline : CoopUiFactory.StatusWarn)
             : (dummyPreview ? CoopUiFactory.Accent : (inLobby || _session.IsConnecting ? CoopUiFactory.StatusWarn : CoopUiFactory.StatusOffline));
 
-        _hudTitleText.text = hasPartner
-            ? _session.PartnerName
-            : (dummyPreview ? "Двійник (F4)" : (inLobby ? "Очікування напарника..." : $"DaiCoop v{Plugin.Version}"));
+        if (peerCount == 1)
+            _hudTitleText.text = peers[0].Name;
+        else if (peerCount > 1)
+            _hudTitleText.text = $"Команда ({peerCount + 1}/{_session.MaxLobbyPlayers})";
+        else if (dummyPreview)
+            _hudTitleText.text = "Двійник (F4)";
+        else if (inLobby)
+            _hudTitleText.text = $"Очікування ({1}/{_session.MaxLobbyPlayers})...";
+        else
+            _hudTitleText.text = $"DaiCoop v{Plugin.Version}";
 
         bool showFallbackHpBar = inLobby && hasPartner
             && PartnerNativeHud.ShouldShowVitalsInScene(_session.CurrentSceneName)
@@ -932,12 +1136,27 @@ internal sealed class CoopHud
         _hudRoleBadgeText.text = _session.IsHost ? "HOST" : "CLIENT";
         _hudRoleBadgeBg.color = _session.IsHost ? CoopUiFactory.Accent : CoopUiFactory.Secondary;
 
-        _hudSubText.text = hasPartner
-            ? (_session.PeerReady ? $"P2P • {_metrics.RttMilliseconds:0} мс" : "Підключення P2P...")
-            : $"ID: {_session.CurrentLobby.m_SteamID}";
+        if (!hasPartner)
+        {
+            _hudSubText.text = $"ID: {_session.CurrentLobby.m_SteamID}";
+        }
+        else if (peerCount == 1)
+        {
+            _hudSubText.text = _session.PeerReady ? $"P2P • {_metrics.RttMilliseconds:0} мс" : "Підключення P2P...";
+        }
+        else
+        {
+            int readyCount = 0;
+            for (int i = 0; i < peerCount; i++)
+                if (peers[i].PeerReady) readyCount++;
+
+            _hudSubText.text = readyCount == peerCount
+                ? $"P2P ({peerCount}) • {_metrics.RttMilliseconds:0} мс"
+                : $"Підключення P2P ({readyCount}/{peerCount})...";
+        }
 
         if (showFallbackHpBar)
-            ApplyHpBar(_hudHpFillRect, _hudHpFillImg, _hudHpText, partnerHealth, partnerDead, "НАПАРНИК ЗАГИНУВ", "HP: ");
+            ApplyHpBar(_hudHpFillRect, _hudHpFillImg, _hudHpText, partnerHealth, 100, partnerDead, "НАПАРНИК ЗАГИНУВ", "HP: ");
     }
 
     private void UpdateMenu(int partnerHealth, bool partnerDead)
@@ -966,7 +1185,12 @@ internal sealed class CoopHud
         if (_offlineSection.activeSelf == inLobby) _offlineSection.SetActive(!inLobby);
         if (_inLobbySection.activeSelf != inLobby) _inLobbySection.SetActive(inLobby);
 
-        float targetHeight = inLobby ? 470f : 670f;
+        var peers = _session.PeerList;
+        int visiblePeers = Math.Min(peers.Count, MaxMenuTeammates);
+        float inLobbyHeight = visiblePeers == 0
+            ? 458f
+            : Math.Min(760f, 418f + visiblePeers * 68f);
+        float targetHeight = inLobby ? inLobbyHeight : 710f;
         if (_menuWindowRt != null && Math.Abs(_menuWindowRt.sizeDelta.y - targetHeight) > 1f)
             _menuWindowRt.sizeDelta = new Vector2(580f, targetHeight);
 
@@ -995,24 +1219,40 @@ internal sealed class CoopHud
         _lobbyRoleBadgeBg.color = _session.IsHost ? CoopUiFactory.Accent : CoopUiFactory.Secondary;
         _lobbyIdText.text = $"ID: {_session.CurrentLobby.m_SteamID}";
         _lobbySceneText.text = $"Сцена: {(string.IsNullOrEmpty(_session.CurrentSceneName) ? "—" : _session.CurrentSceneName)}";
+        _teamCountBadgeText.text = $"{peers.Count + 1}/{_session.MaxLobbyPlayers}";
 
-        bool hasPartner = _session.HasPartner;
-        if (_partnerPingBadgeGo.activeSelf != hasPartner) _partnerPingBadgeGo.SetActive(hasPartner);
-        if (_partnerNameText.gameObject.activeSelf != hasPartner) _partnerNameText.gameObject.SetActive(hasPartner);
-        if (_partnerHpBarRoot.activeSelf != hasPartner) _partnerHpBarRoot.SetActive(hasPartner);
-        if (_partnerWaitingTextGo.activeSelf == hasPartner) _partnerWaitingTextGo.SetActive(!hasPartner);
+        bool hasPartner = visiblePeers > 0;
+        if (_partnerWaitingTextGo.activeSelf == hasPartner)
+            _partnerWaitingTextGo.SetActive(!hasPartner);
 
-        if (hasPartner)
+        for (int i = 0; i < MaxMenuTeammates; i++)
         {
-            float rtt = _metrics.RttMilliseconds;
-            _partnerPingText.text = $"{rtt:0} мс";
-            _partnerPingBadgeBg.color = rtt < 60f
-                ? CoopUiFactory.StatusOnline
-                : (rtt < 120f ? CoopUiFactory.StatusWarn : CoopUiFactory.StatusDanger);
+            bool active = i < visiblePeers;
+            if (_teammateRows[i].activeSelf != active)
+                _teammateRows[i].SetActive(active);
 
-            string p2pState = _session.PeerReady ? "P2P підключено" : "Встановлення P2P...";
-            _partnerNameText.text = $"{_session.PartnerName}  •  {p2pState}";
-            ApplyHpBar(_partnerHpFillRect, _partnerHpFillImg, _partnerHpText, partnerHealth, partnerDead, "ЗАГИНУВ", "Здоров'я: ");
+            if (!active) continue;
+
+            var peer = peers[i];
+            float rtt = peer.RttMilliseconds;
+            _teammatePingTexts[i].text = peer.PeerReady ? $"{rtt:0} мс" : "P2P...";
+            _teammatePingBgs[i].color = !peer.PeerReady
+                ? CoopUiFactory.StatusWarn
+                : (rtt < 60f ? CoopUiFactory.StatusOnline : (rtt < 120f ? CoopUiFactory.StatusWarn : CoopUiFactory.StatusDanger));
+
+            string roleTag = !_session.IsHost && peer.SteamId == _session.HostSteamId ? " [ХОСТ]" : "";
+            string p2pState = peer.PeerReady ? "P2P" : "Підключення...";
+            _teammateNames[i].text = $"{peer.Name}{roleTag}  •  {p2pState}";
+
+            ApplyHpBar(
+                _teammateHpFillRects[i],
+                _teammateHpFillImgs[i],
+                _teammateHpTexts[i],
+                peer.Health,
+                Math.Max(1, peer.MaxHealth),
+                peer.Dead,
+                "ЗАГИНУВ",
+                "Здоров'я: ");
         }
     }
 
@@ -1067,7 +1307,7 @@ internal sealed class CoopHud
         _btnNextPage.interactable = _lobbyPage < totalPages - 1;
     }
 
-    private static void ApplyHpBar(RectTransform fillRect, Image fillImg, TextMeshProUGUI label, int hp, bool dead, string deadText, string prefix)
+    private static void ApplyHpBar(RectTransform fillRect, Image fillImg, TextMeshProUGUI label, int hp, int maxHp, bool dead, string deadText, string prefix)
     {
         if (dead)
         {
@@ -1077,12 +1317,12 @@ internal sealed class CoopHud
         }
         else if (hp >= 0)
         {
-            float ratio = Mathf.Clamp01(hp / 100f);
+            float ratio = Mathf.Clamp01((float)hp / Math.Max(1, maxHp));
             fillRect.anchorMax = new Vector2(ratio, 1f);
             fillImg.color = ratio > 0.5f
                 ? CoopUiFactory.StatusOnline
                 : (ratio > 0.25f ? CoopUiFactory.StatusWarn : CoopUiFactory.StatusDanger);
-            label.text = $"{prefix}{hp}";
+            label.text = $"{prefix}{hp} / {maxHp}";
         }
         else
         {

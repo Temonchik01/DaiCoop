@@ -25,7 +25,8 @@ internal readonly struct LobbyBrowserEntry
 internal sealed class SteamLobbyService
 {
     private readonly CoopSession _session;
-    private readonly Action _onPartnerJoined;
+    private readonly Action<PeerState> _onPeerJoined;
+    private readonly Action<PeerState, string> _onPeerLeft;
     private readonly Action<string> _onContinueSolo;
 
     private Callback<LobbyCreated_t> _lobbyCreatedCb;
@@ -44,10 +45,15 @@ internal sealed class SteamLobbyService
     public int LobbyListVersion { get; private set; }
     public IReadOnlyList<LobbyBrowserEntry> FoundLobbies => _foundLobbies;
 
-    public SteamLobbyService(CoopSession session, Action onPartnerJoined, Action<string> onContinueSolo)
+    public SteamLobbyService(
+        CoopSession session,
+        Action<PeerState> onPeerJoined,
+        Action<PeerState, string> onPeerLeft,
+        Action<string> onContinueSolo)
     {
         _session = session;
-        _onPartnerJoined = onPartnerJoined;
+        _onPeerJoined = onPeerJoined;
+        _onPeerLeft = onPeerLeft;
         _onContinueSolo = onContinueSolo;
     }
 
@@ -76,13 +82,15 @@ internal sealed class SteamLobbyService
         return true;
     }
 
-    public void CreateLobby(ELobbyType lobbyType = ELobbyType.k_ELobbyTypePublic)
+    public void CreateLobby(ELobbyType lobbyType = ELobbyType.k_ELobbyTypePublic, int maxPlayers = CoopSession.DefaultMaxPlayers)
     {
         if (_session.HasLobby || _session.IsConnecting) return;
+        int clampedMax = Math.Clamp(maxPlayers, 2, 8);
+        _session.MaxLobbyPlayers = clampedMax;
         _session.IsConnecting = true;
         _session.StatusText = "Створення лобі...";
-        Plugin.Log.LogInfo($"[COOP] Створення Steam Lobby ({lobbyType})...");
-        SteamMatchmaking.CreateLobby(lobbyType, 2);
+        Plugin.Log.LogInfo($"[COOP] Створення Steam Lobby ({lobbyType}, max={clampedMax})...");
+        SteamMatchmaking.CreateLobby(lobbyType, clampedMax);
     }
 
     public void FindLobby()
@@ -120,7 +128,7 @@ internal sealed class SteamLobbyService
         if (_session.HasLobby || _session.IsConnecting) return;
         _session.IsConnecting = true;
         _session.StatusText = $"Підключення до {lobbyRawId}...";
-        Plugin.Log.LogInfo($"[COOP] Підключення до лобі з буфера: {lobbyRawId}...");
+        Plugin.Log.LogInfo($"[COOP] Підключення до лобі: {lobbyRawId}...");
         SteamMatchmaking.JoinLobby(new CSteamID(lobbyRawId));
     }
 
@@ -134,7 +142,7 @@ internal sealed class SteamLobbyService
 
     public void RefreshHostId()
     {
-        if (_session.HasPartner && _session.HostSteamId == CSteamID.Nil
+        if (_session.HasLobby && _session.HostSteamId == CSteamID.Nil
             && ulong.TryParse(SteamMatchmaking.GetLobbyData(_session.CurrentLobby, CoopSession.HostKey), out ulong hostId))
         {
             _session.HostSteamId = new CSteamID(hostId);
@@ -143,12 +151,36 @@ internal sealed class SteamLobbyService
 
     public void CheckTimeout()
     {
-        if (!_session.PeerReady || !_session.HasPartner) return;
-        float timeout = _session.SessionScene != null && (!_session.LocalSceneLoaded || !_session.RemoteSceneLoaded) ? 60f : 20f;
-        if (Time.realtimeSinceStartup - _session.LastPeerPacketTime > timeout)
+        if (!_session.HasPartner) return;
+        float now = Time.realtimeSinceStartup;
+        List<PeerState> timedOut = null;
+
+        for (int i = 0; i < _session.PeerList.Count; i++)
         {
-            Plugin.Log.LogWarning("[COOP P2P] Peer timed out; continuing solo");
-            _onContinueSolo("Зв'язок втрачено");
+            var peer = _session.PeerList[i];
+            if (!peer.PeerReady) continue;
+            float timeout = _session.SessionScene != null && (!_session.LocalSceneLoaded || !peer.SceneLoaded) ? 60f : 20f;
+            if (now - peer.LastPacketTime > timeout)
+            {
+                timedOut ??= new List<PeerState>();
+                timedOut.Add(peer);
+            }
+        }
+
+        if (timedOut == null) return;
+        for (int i = 0; i < timedOut.Count; i++)
+        {
+            var peer = timedOut[i];
+            CoopLog.Warn("NET", $"Peer {peer.Name} ({peer.SteamId.m_SteamID}) timed out");
+            bool wasHost = !_session.IsHost && peer.SteamId == _session.HostSteamId;
+            if (_session.RemovePeer(peer.SteamId, out _))
+                _onPeerLeft(peer, "Зв'язок втрачено");
+
+            if (wasHost)
+            {
+                _onContinueSolo("Зв'язок з хостом втрачено");
+                return;
+            }
         }
     }
 
@@ -168,8 +200,10 @@ internal sealed class SteamLobbyService
         string myName = SteamFriends.GetPersonaName();
         if (!string.IsNullOrWhiteSpace(myName))
             SteamMatchmaking.SetLobbyData(_session.CurrentLobby, CoopSession.HostNameKey, myName);
-        _session.StatusText = "Лобі створено (Хост)";
-        Plugin.Log.LogInfo($"[COOP] Лобі створено! ID: {_session.CurrentLobby.m_SteamID}");
+        int limit = SteamMatchmaking.GetLobbyMemberLimit(_session.CurrentLobby);
+        if (limit > 0) _session.MaxLobbyPlayers = limit;
+        _session.StatusText = $"Лобі створено (1/{_session.MaxLobbyPlayers})";
+        Plugin.Log.LogInfo($"[COOP] Лобі створено! ID: {_session.CurrentLobby.m_SteamID} (max={_session.MaxLobbyPlayers})");
     }
 
     private void OnLobbyMatchList(LobbyMatchList_t callback)
@@ -185,7 +219,7 @@ internal sealed class SteamLobbyService
             if (string.IsNullOrWhiteSpace(hostName)) hostName = $"Лобі #{id.m_SteamID % 10000}";
             int members = SteamMatchmaking.GetNumLobbyMembers(id);
             int maxMembers = SteamMatchmaking.GetLobbyMemberLimit(id);
-            if (maxMembers <= 0) maxMembers = 2;
+            if (maxMembers <= 0) maxMembers = CoopSession.DefaultMaxPlayers;
             _foundLobbies.Add(new LobbyBrowserEntry(id.m_SteamID, hostName, members, maxMembers));
         }
         LobbyListVersion++;
@@ -196,15 +230,23 @@ internal sealed class SteamLobbyService
         if (_autoJoinFirstFound)
         {
             _autoJoinFirstFound = false;
-            if (_foundLobbies.Count == 0)
+            ulong targetId = 0;
+            for (int i = 0; i < _foundLobbies.Count; i++)
+            {
+                if (_foundLobbies[i].MemberCount < _foundLobbies[i].MaxMembers)
+                {
+                    targetId = _foundLobbies[i].LobbyId;
+                    break;
+                }
+            }
+            if (targetId == 0)
             {
                 _session.IsConnecting = false;
-                _session.StatusText = "Лобі не знайдено";
+                _session.StatusText = "Вільних лобі не знайдено";
                 return;
             }
-            ulong firstId = _foundLobbies[0].LobbyId;
-            _session.StatusText = $"Вхід у лобі {firstId}...";
-            SteamMatchmaking.JoinLobby(new CSteamID(firstId));
+            _session.StatusText = $"Вхід у лобі {targetId}...";
+            SteamMatchmaking.JoinLobby(new CSteamID(targetId));
             return;
         }
 
@@ -221,6 +263,8 @@ internal sealed class SteamLobbyService
         _session.CurrentLobby = entered;
         if (ulong.TryParse(SteamMatchmaking.GetLobbyData(_session.CurrentLobby, CoopSession.HostKey), out ulong hostId))
             _session.HostSteamId = new CSteamID(hostId);
+        int limit = SteamMatchmaking.GetLobbyMemberLimit(_session.CurrentLobby);
+        if (limit > 0) _session.MaxLobbyPlayers = limit;
         _session.StatusText = "У лобі";
         RefreshLobbyMembers();
     }
@@ -231,20 +275,51 @@ internal sealed class SteamLobbyService
     {
         if (!_session.HasLobby) return;
         int count = SteamMatchmaking.GetNumLobbyMembers(_session.CurrentLobby);
-        CSteamID foundPartner = CSteamID.Nil;
+        var currentRemoteIds = new HashSet<ulong>();
+
         for (int i = 0; i < count; i++)
         {
             CSteamID member = SteamMatchmaking.GetLobbyMemberByIndex(_session.CurrentLobby, i);
-            if (member != _session.MySteamId && member.m_SteamID != 0) { foundPartner = member; break; }
+            if (member == _session.MySteamId || member.m_SteamID == 0) continue;
+            currentRemoteIds.Add(member.m_SteamID);
+
+            if (!_session.Peers.ContainsKey(member.m_SteamID))
+            {
+                string name = SteamFriends.GetFriendPersonaName(member);
+                var peer = _session.AddOrGetPeer(member, name);
+                if (peer != null)
+                    _onPeerJoined(peer);
+            }
         }
-        if (foundPartner != CSteamID.Nil && foundPartner != _session.PartnerSteamId)
+
+        // Detect departed members
+        List<CSteamID> departed = null;
+        for (int i = 0; i < _session.PeerList.Count; i++)
         {
-            _session.PartnerSteamId = foundPartner;
-            _onPartnerJoined();
+            var id = _session.PeerList[i].SteamId;
+            if (!currentRemoteIds.Contains(id.m_SteamID))
+            {
+                departed ??= new List<CSteamID>();
+                departed.Add(id);
+            }
         }
-        else if (foundPartner == CSteamID.Nil && _session.PartnerSteamId != CSteamID.Nil)
+
+        if (departed != null)
         {
-            _onContinueSolo("Напарник вийшов");
+            bool hostLeft = false;
+            for (int i = 0; i < departed.Count; i++)
+            {
+                var id = departed[i];
+                if (!_session.IsHost && id == _session.HostSteamId)
+                    hostLeft = true;
+                if (_session.RemovePeer(id, out var removed))
+                    _onPeerLeft(removed, "Напарник вийшов");
+            }
+
+            if (hostLeft)
+                _onContinueSolo("Хост покинув лобі");
+            else if (!_session.HasPartner && _session.SessionScene != null)
+                _onContinueSolo("Усі напарники вийшли");
         }
     }
 }

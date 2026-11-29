@@ -20,6 +20,7 @@ internal sealed class HubSyncModule : ICoopModule
     private readonly NetworkEntityRegistry _entities;
     private readonly CarletComputerSync _computers;
     private bool _mariaRegistered;
+    private float _nextMariaSearchAt;
 
     public HubSyncModule(CoopSession session, NetworkEntityRegistry entities)
     {
@@ -27,6 +28,8 @@ internal sealed class HubSyncModule : ICoopModule
         _entities = entities;
         _computers = new CarletComputerSync(session);
     }
+
+    public void OnPeerConnected() => _computers.MarkDirty();
 
     public bool CanUseHubComputer(BaseInteractDetect interactable) => _computers.CanUseHubComputer(interactable);
 
@@ -38,8 +41,9 @@ internal sealed class HubSyncModule : ICoopModule
     public void OnTick(float dt)
     {
         if (!_session.PeerReady || _session.CurrentSceneName != "BloodstormHUB") return;
-        if (!_mariaRegistered)
+        if (!_mariaRegistered && Time.realtimeSinceStartup >= _nextMariaSearchAt)
         {
+            _nextMariaSearchAt = Time.realtimeSinceStartup + 1f;
             var maria = FindMaria();
             if (maria != null)
             {
@@ -52,11 +56,17 @@ internal sealed class HubSyncModule : ICoopModule
     }
 
     public void OnLateTick(float dt) { }
-    public void OnSceneChanged(string oldScene, string newScene) { _mariaRegistered = false; }
+    public void OnSceneChanged(string oldScene, string newScene)
+    {
+        _mariaRegistered = false;
+        _nextMariaSearchAt = 0f;
+        _computers.Reset();
+    }
 
     public void OnSessionReset()
     {
         _mariaRegistered = false;
+        _nextMariaSearchAt = 0f;
         _computers.Reset();
     }
 

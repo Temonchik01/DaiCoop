@@ -21,10 +21,6 @@ internal sealed class BloodstormWaveModule : ICoopModule
     private int _remoteEnemyTargetWave;
     private int _remoteEnemyTarget;
     private int _loggedEnemyTargetWave;
-    private int _remoteWave;
-    private bool _remoteWaveClear;
-    private int _remoteAliveCount;
-    private int _remotePendingSpawns;
     private bool _pendingHostWave;
     private bool _guestWaveBlocked;
     private int _blockedHostWave = -1;
@@ -78,8 +74,8 @@ internal sealed class BloodstormWaveModule : ICoopModule
 
     public void RegisterPackets(PacketRouter router)
     {
-        router.Register(CoopMessage.WaveStart, (_, r) => HandleWaveStart(r));
-        router.Register(CoopMessage.WaveProgress, (_, r) => HandleWaveProgress(r));
+        router.Register(CoopMessage.WaveStart, (_, _, r) => HandleWaveStart(r));
+        router.Register(CoopMessage.WaveProgress, (sender, _, r) => HandleWaveProgress(sender, r));
     }
 
     public void OnBothPlayersReady()
@@ -133,13 +129,14 @@ internal sealed class BloodstormWaveModule : ICoopModule
         }
         if (_session.IsHost)
         {
-            if (manager.CurrentWave > 0 && (_remoteWave != manager.CurrentWave || !_remoteWaveClear))
+            if (manager.CurrentWave > 0 && !AreAllPeersClearForWave(manager.CurrentWave, out var blockingPeer))
             {
                 _pendingHostWave = true;
                 if (_blockedHostWave != manager.CurrentWave)
                 {
                     _blockedHostWave = manager.CurrentWave;
-                    Plugin.Log.LogInfo($"[COOP WAVE] Waiting for guest wave {manager.CurrentWave}: remote={_remoteWave}, alive={_remoteAliveCount}, pending={_remotePendingSpawns}");
+                    if (blockingPeer != null)
+                        Plugin.Log.LogInfo($"[COOP WAVE] Waiting for guest {blockingPeer.Name} wave {manager.CurrentWave}: remote={blockingPeer.Wave}, alive={blockingPeer.WaveAlive}, pending={blockingPeer.WavePending}");
                 }
                 return false;
             }
@@ -149,7 +146,8 @@ internal sealed class BloodstormWaveModule : ICoopModule
             if (target < 0 || target > 1000) return false;
             if (!_session.SendPeer(CoopMessage.WaveStart, true, w => { w.Write(nextWave); w.Write(target); })) return false;
             _pendingHostWave = false;
-            _remoteWaveClear = false;
+            for (int i = 0; i < _session.PeerList.Count; i++)
+                _session.PeerList[i].WaveClear = false;
             _firstWaveTriggered = true;
             SetWaveRandomState(nextWave);
             Plugin.Log.LogInfo($"[COOP WAVE] Host started wave {nextWave}, target={target}");
@@ -196,19 +194,36 @@ internal sealed class BloodstormWaveModule : ICoopModule
         finally { _allowWaveStart = false; }
     }
 
-    private void HandleWaveProgress(BinaryReader reader)
+    private bool AreAllPeersClearForWave(int wave, out PeerState blockingPeer)
+    {
+        blockingPeer = null;
+        for (int i = 0; i < _session.PeerList.Count; i++)
+        {
+            var peer = _session.PeerList[i];
+            if (!peer.PeerReady || !peer.SceneLoaded) continue;
+            if (peer.Wave != wave || !peer.WaveClear)
+            {
+                blockingPeer = peer;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void HandleWaveProgress(CSteamID sender, BinaryReader reader)
     {
         if (!_session.IsHost || _session.SessionScene == null) return;
         int wave = reader.ReadInt32();
         bool clear = reader.ReadBoolean();
         int alive = reader.ReadInt32();
         int pending = reader.ReadInt32();
-        if (wave >= _remoteWave && wave <= 100000)
+        var peer = _session.GetPeer(sender);
+        if (peer != null && wave >= peer.Wave && wave <= 100000)
         {
-            _remoteWave = wave;
-            _remoteWaveClear = clear;
-            _remoteAliveCount = alive;
-            _remotePendingSpawns = pending;
+            peer.Wave = wave;
+            peer.WaveClear = clear;
+            peer.WaveAlive = alive;
+            peer.WavePending = pending;
         }
     }
 
@@ -239,10 +254,10 @@ internal sealed class BloodstormWaveModule : ICoopModule
                 _waveProgressTimer = 0f;
                 int alive = manager.CurrentAliveEnemiesCount;
                 int pending = manager._pendingSpawns;
-                _session.SendPeer(CoopMessage.WaveProgress, false, w => { w.Write(wave); w.Write(clear); w.Write(alive); w.Write(pending); });
+                _session.SendToHost(CoopMessage.WaveProgress, false, w => { w.Write(wave); w.Write(clear); w.Write(alive); w.Write(pending); });
             }
         }
-        else if (_pendingHostWave && _session.RemoteSceneLoaded && _remoteWaveClear && manager.CurrentWave == _remoteWave)
+        else if (_pendingHostWave && _session.RemoteSceneLoaded && AreAllPeersClearForWave(manager.CurrentWave, out _))
         {
             manager.StartNextWave();
         }
@@ -260,10 +275,6 @@ internal sealed class BloodstormWaveModule : ICoopModule
         _remoteEnemyTargetWave = 0;
         _remoteEnemyTarget = 0;
         _loggedEnemyTargetWave = 0;
-        _remoteWave = 0;
-        _remoteWaveClear = false;
-        _remoteAliveCount = 0;
-        _remotePendingSpawns = 0;
         _pendingHostWave = false;
         _guestWaveBlocked = false;
         _blockedHostWave = -1;

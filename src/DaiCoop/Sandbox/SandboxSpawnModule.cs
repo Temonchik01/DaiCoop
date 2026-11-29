@@ -10,6 +10,7 @@ using Daisen.Services;
 using Daisen.ToolPanel.Core;
 using Daisen.ToolPanel.SpawnMenu.Data;
 using Daisen.ToolPanel.SpawnMenu.UI;
+using Steamworks;
 using UnityEngine;
 
 namespace DaiCoop.Sandbox;
@@ -22,6 +23,10 @@ internal sealed class SandboxSpawnModule : ICoopModule
     private readonly NetworkEntityRegistry _entities;
     private readonly AssetManager _assets;
 
+    private static string _cachedSandboxScene;
+    private static float _cachedSandboxCheckAt;
+    private static bool _cachedSandboxResult;
+
     public SandboxSpawnModule(CoopSession session, NetworkEntityRegistry entities, AssetManager assets)
     {
         _session = session;
@@ -33,8 +38,20 @@ internal sealed class SandboxSpawnModule : ICoopModule
     {
         if (string.IsNullOrWhiteSpace(scene)) return false;
         if (scene == "Sandbox" || scene == "SandboxTrainingSpheres") return true;
+        if (scene == "BloodstormHUB" || scene == "MainMenu" || scene == "SceneLoader"
+            || scene == "InitByStart" || scene == "Disclaimer" || scene == "SplashScreen"
+            || scene == "TrainingSpheresMenu")
+            return false;
+
+        float now = Time.realtimeSinceStartup;
+        if (_cachedSandboxScene == scene && now - _cachedSandboxCheckAt < 2f)
+            return _cachedSandboxResult;
+
+        _cachedSandboxScene = scene;
+        _cachedSandboxCheckAt = now;
         var panel = UnityEngine.Object.FindObjectOfType<ToolPanelManager>();
-        return panel != null && panel.gameObject.scene.name == scene;
+        _cachedSandboxResult = panel != null && panel.gameObject.scene.name == scene;
+        return _cachedSandboxResult;
     }
 
     private static bool IsExcludedPrefab(string name) =>
@@ -44,7 +61,7 @@ internal sealed class SandboxSpawnModule : ICoopModule
 
     public void RegisterPackets(PacketRouter router)
     {
-        router.Register(CoopMessage.EntitySpawn, (_, r) => HandleEntitySpawn(r));
+        router.Register(CoopMessage.EntitySpawn, (sender, _, r) => HandleEntitySpawn(sender, r));
     }
 
     public void OnSandboxItemSpawned(SpawnItemButton button, int beforeCount)
@@ -82,7 +99,7 @@ internal sealed class SandboxSpawnModule : ICoopModule
             {
                 list.RemoveAt(i);
                 UnityEngine.Object.Destroy(go);
-                _session.SendPeer(CoopMessage.EntitySpawn, true, w =>
+                _session.SendToHost(CoopMessage.EntitySpawn, true, w =>
                 {
                     w.Write(scene); w.Write(prefabName); w.Write(-1);
                     w.Write(pos.x); w.Write(pos.y); w.Write(pos.z);
@@ -93,7 +110,7 @@ internal sealed class SandboxSpawnModule : ICoopModule
         }
     }
 
-    private void HandleEntitySpawn(BinaryReader reader)
+    private void HandleEntitySpawn(CSteamID sender, BinaryReader reader)
     {
         string scene = reader.ReadString();
         string prefabName = reader.ReadString();
@@ -103,6 +120,8 @@ internal sealed class SandboxSpawnModule : ICoopModule
         if (scene != _session.CurrentSceneName || !IsSandboxScene(_session.CurrentSceneName) || _session.BloodstormManager != null
             || string.IsNullOrEmpty(prefabName) || prefabName.Length > 128
             || !float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)) return;
+        // Guests only accept authoritative spawns from the host (never duplicate requests from other guests).
+        if (!_session.IsHost && sender != _session.HostSteamId) return;
 
         var prefab = FindSpawnPrefab(prefabName);
         if (prefab == null) { Plugin.Log.LogWarning($"[COOP SANDBOX] Prefab not found: {prefabName}"); return; }
