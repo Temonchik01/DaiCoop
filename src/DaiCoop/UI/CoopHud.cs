@@ -19,7 +19,7 @@ internal sealed class CoopHud
     private static readonly int[] MaxPlayerOptions = { 2, 3, 4, 6 };
 
     private static readonly Color DeathRed = new(0.96f, 0.15f, 0.18f, 1f);
-    private static readonly Color NameplateBg = new(0.05f, 0.08f, 0.13f, 0.64f);
+    private static readonly Color NameplateBg = new(0.06f, 0.06f, 0.06f, 0.62f);
 
     private sealed class NameplateSlot
     {
@@ -42,7 +42,6 @@ internal sealed class CoopHud
 
     // Compact HUD
     private GameObject _hudRoot;
-    private Image _hudStatusDot;
     private TextMeshProUGUI _hudTitleText;
     private GameObject _hudRoleBadgeGo;
     private Image _hudRoleBadgeBg;
@@ -202,7 +201,7 @@ internal sealed class CoopHud
         if (!_fontApplied)
         {
             var font = CoopUiFactory.ResolveFont();
-            if (font != null)
+            if (CoopUiFactory.HasGameFont)
             {
                 CoopUiFactory.ApplyFontToHierarchy(_root, font);
                 _fontApplied = true;
@@ -423,7 +422,7 @@ internal sealed class CoopHud
         BuildDeathOverlay(_root.transform);
         BuildCoopMenu(_root.transform);
 
-        _fontApplied = CoopUiFactory.ResolveFont() != null;
+        _fontApplied = CoopUiFactory.HasGameFont;
     }
 
     private void BuildNameplates(Transform parent)
@@ -544,7 +543,7 @@ internal sealed class CoopHud
 
     private void BuildCompactHud(Transform parent)
     {
-        var panel = CoopUiFactory.CreatePanel("CompactHud", parent, CoopUiFactory.BgHud, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var panel = CoopUiFactory.CreatePanel("CompactHud", parent, CoopUiFactory.BgHud, rounded: false, raycast: false);
         _hudRoot = panel.gameObject;
 
         var rt = panel.rectTransform;
@@ -555,19 +554,13 @@ internal sealed class CoopHud
         rt.sizeDelta = new Vector2(320f, 0f);
 
         CoopUiFactory.AddVLayout(_hudRoot, spacing: 6f, padH: 14, padV: 10);
+        CoopUiFactory.AddAccentBar(_hudRoot, CoopUiFactory.Accent);
         var fitter = _hudRoot.AddComponent<ContentSizeFitter>();
         fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         var topRow = CoopUiFactory.CreateUIObject("TopRow", _hudRoot.transform);
         CoopUiFactory.AddHLayout(topRow, spacing: 8f, alignment: TextAnchor.MiddleLeft);
         CoopUiFactory.AddLayout(topRow, preferredHeight: 24f);
-
-        var dotGo = CoopUiFactory.CreateUIObject("StatusDot", topRow.transform);
-        _hudStatusDot = dotGo.AddComponent<Image>();
-        _hudStatusDot.sprite = CoopUiFactory.CircleSprite;
-        _hudStatusDot.color = CoopUiFactory.StatusOffline;
-        _hudStatusDot.raycastTarget = false;
-        CoopUiFactory.AddLayout(dotGo, preferredHeight: 10f, preferredWidth: 10f);
 
         _hudTitleText = CoopUiFactory.CreateText("Title", topRow.transform, $"DaiCoop v{Plugin.Version}", 15f, CoopUiFactory.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         CoopUiFactory.AddLayout(_hudTitleText.gameObject, preferredHeight: 24f, flexibleWidth: 1f);
@@ -580,11 +573,8 @@ internal sealed class CoopHud
         CoopUiFactory.Stretch(_hudRoleBadgeText.gameObject);
         _hudRoleBadgeGo.SetActive(false);
 
-        var hintBadge = CoopUiFactory.CreatePanel("MenuHint", topRow.transform, CoopUiFactory.Secondary, rounded: true, raycast: false);
-        _hudMenuHintGo = hintBadge.gameObject;
-        CoopUiFactory.AddLayout(_hudMenuHintGo, preferredHeight: 20f, preferredWidth: 88f);
-        var hintText = CoopUiFactory.CreateText("Text", hintBadge.transform, "F10 • Меню", 11f, CoopUiFactory.TextMuted, TextAlignmentOptions.Center, FontStyles.Bold);
-        CoopUiFactory.Stretch(hintText.gameObject);
+        _hudMenuHintGo = CoopUiFactory.CreateKeyHint("MenuHint", topRow.transform, "F10", "Меню", 20f);
+        CoopUiFactory.AddLayout(_hudMenuHintGo, preferredHeight: 20f);
 
         _hudSubRowGo = CoopUiFactory.CreateUIObject("SubRow", _hudRoot.transform);
         CoopUiFactory.AddHLayout(_hudSubRowGo, spacing: 6f, alignment: TextAnchor.MiddleLeft);
@@ -641,7 +631,8 @@ internal sealed class CoopHud
         backdropBtn.navigation = new Navigation { mode = Navigation.Mode.None };
         backdropBtn.onClick.AddListener((Action)(() => SetMenuOpen(false)));
 
-        var win = CoopUiFactory.CreatePanel("Window", _menuRoot.transform, CoopUiFactory.BgWindow, rounded: true, raycast: true, outlineColor: CoopUiFactory.BorderSubtle);
+        var win = CoopUiFactory.CreatePanel("Window", _menuRoot.transform, CoopUiFactory.BgWindow, rounded: false, raycast: true, outlineColor: CoopUiFactory.Accent);
+        win.GetComponent<UnityEngine.UI.Outline>().effectDistance = new Vector2(3f, -3f);
         _menuWindowRt = win.rectTransform;
         _menuWindowRt.anchorMin = new Vector2(0.5f, 0.5f);
         _menuWindowRt.anchorMax = new Vector2(0.5f, 0.5f);
@@ -656,9 +647,9 @@ internal sealed class CoopHud
         CoopUiFactory.AddHLayout(header.gameObject, spacing: 10f, padH: 18, padV: 10, alignment: TextAnchor.MiddleLeft);
 
         var titleText = CoopUiFactory.CreateText("Title", header.transform, "DaiCoop", 21f, CoopUiFactory.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-        CoopUiFactory.AddLayout(titleText.gameObject, preferredHeight: 30f, preferredWidth: 96f);
+        CoopUiFactory.AddLayout(titleText.gameObject, preferredHeight: 30f);
 
-        var verPill = CoopUiFactory.CreatePanel("VersionPill", header.transform, CoopUiFactory.Secondary, rounded: true, raycast: false);
+        var verPill = CoopUiFactory.CreatePanel("VersionPill", header.transform, CoopUiFactory.BgWindow, rounded: true, raycast: false);
         CoopUiFactory.AddLayout(verPill.gameObject, preferredHeight: 22f, preferredWidth: 64f);
         var verText = CoopUiFactory.CreateText("Ver", verPill.transform, $"v{Plugin.Version}", 12f, CoopUiFactory.Accent, TextAlignmentOptions.Center, FontStyles.Bold);
         CoopUiFactory.Stretch(verText.gameObject);
@@ -667,23 +658,22 @@ internal sealed class CoopHud
         CoopUiFactory.AddLayout(headerSpacer, preferredHeight: 10f, flexibleWidth: 1f);
 
         var closeBtn = CoopUiFactory.CreateButton(
-            "CloseBtn", header.transform, "✕",
+            "CloseBtn", header.transform, "X",
             CoopUiFactory.Secondary, CoopUiFactory.Danger, CoopUiFactory.DangerPress,
             16f, FontStyles.Bold, () => SetMenuOpen(false), out _);
         CoopUiFactory.AddLayout(closeBtn.gameObject, preferredHeight: 32f, preferredWidth: 32f);
 
-        var accentLine = CoopUiFactory.CreatePanel("AccentLine", win.transform, CoopUiFactory.Accent, rounded: false, raycast: false);
-        CoopUiFactory.AddLayout(accentLine.gameObject, preferredHeight: 2f);
-
         var body = CoopUiFactory.CreateUIObject("Body", win.transform);
         CoopUiFactory.AddVLayout(body, spacing: 12f, padH: 18, padV: 14);
 
-        var statusCard = CoopUiFactory.CreatePanel("StatusBanner", body.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var statusCard = CoopUiFactory.CreatePanel("StatusBanner", body.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(statusCard.gameObject, CoopUiFactory.Accent);
         CoopUiFactory.AddLayout(statusCard.gameObject, preferredHeight: 36f);
         _menuStatusText = CoopUiFactory.CreateText("StatusText", statusCard.transform, _session.StatusText, 14f, CoopUiFactory.TextPrimary);
         CoopUiFactory.Stretch(_menuStatusText.gameObject, 12f, 4f, 12f, 4f);
 
-        var steamCard = CoopUiFactory.CreatePanel("SteamErrorCard", body.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.StatusWarn);
+        var steamCard = CoopUiFactory.CreatePanel("SteamErrorCard", body.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(steamCard.gameObject, CoopUiFactory.StatusWarn);
         _steamErrorCard = steamCard.gameObject;
         CoopUiFactory.AddLayout(_steamErrorCard, preferredHeight: 74f);
         _steamErrorText = CoopUiFactory.CreateText("Text", steamCard.transform, "Очікування ініціалізації Steamworks...", 14f, CoopUiFactory.StatusWarn, TextAlignmentOptions.Center, FontStyles.Normal, wrap: true);
@@ -720,8 +710,11 @@ internal sealed class CoopHud
             }, out _hudToggleBtnText);
         CoopUiFactory.AddLayout(hudBtn.gameObject, preferredHeight: 34f, preferredWidth: 152f);
 
-        var footerHint = CoopUiFactory.CreateText("Hint", footer.transform, "F10 — закрити", 12f, CoopUiFactory.TextMuted, TextAlignmentOptions.MidlineRight);
-        CoopUiFactory.AddLayout(footerHint.gameObject, preferredHeight: 34f, flexibleWidth: 1f);
+        var footerSpacer = CoopUiFactory.CreateUIObject("Spacer", footer.transform);
+        CoopUiFactory.AddLayout(footerSpacer, preferredHeight: 10f, flexibleWidth: 1f);
+
+        var footerHint = CoopUiFactory.CreateKeyHint("Hint", footer.transform, "F10", "Закрити", 22f);
+        CoopUiFactory.AddLayout(footerHint, preferredHeight: 34f);
     }
 
     private void BuildOfflineSection(Transform parent)
@@ -730,7 +723,8 @@ internal sealed class CoopHud
         CoopUiFactory.AddVLayout(_offlineSection, spacing: 12f, padH: 0, padV: 0);
 
         // 1. Create Lobby Card
-        var createCard = CoopUiFactory.CreatePanel("CreateCard", _offlineSection.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var createCard = CoopUiFactory.CreatePanel("CreateCard", _offlineSection.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(createCard.gameObject, CoopUiFactory.Accent);
         CoopUiFactory.AddVLayout(createCard.gameObject, spacing: 10f, padH: 14, padV: 12);
 
         var createHeader = CoopUiFactory.CreateUIObject("Header", createCard.transform);
@@ -785,7 +779,8 @@ internal sealed class CoopHud
         CoopUiFactory.AddLayout(_btnCreateLobby.gameObject, preferredHeight: 42f);
 
         // 2. Join by ID Card
-        var joinCard = CoopUiFactory.CreatePanel("JoinByIdCard", _offlineSection.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var joinCard = CoopUiFactory.CreatePanel("JoinByIdCard", _offlineSection.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(joinCard.gameObject, CoopUiFactory.Accent);
         CoopUiFactory.AddVLayout(joinCard.gameObject, spacing: 8f, padH: 14, padV: 12);
 
         var joinTitle = CoopUiFactory.CreateText("Title", joinCard.transform, "ПРИЄДНАТИСЯ ЗА ID ЛОБІ", 13f, CoopUiFactory.Accent, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
@@ -839,7 +834,8 @@ internal sealed class CoopHud
         CoopUiFactory.AddLayout(_btnJoinById.gameObject, preferredHeight: 36f, preferredWidth: 90f);
 
         // 3. Open Lobbies Browser Card (paginated, zero ScrollRect/RectMask2D)
-        var browserCard = CoopUiFactory.CreatePanel("LobbyBrowserCard", _offlineSection.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var browserCard = CoopUiFactory.CreatePanel("LobbyBrowserCard", _offlineSection.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(browserCard.gameObject, CoopUiFactory.Accent);
         CoopUiFactory.AddVLayout(browserCard.gameObject, spacing: 8f, padH: 14, padV: 12);
 
         var browserHeader = CoopUiFactory.CreateUIObject("Header", browserCard.transform);
@@ -866,7 +862,7 @@ internal sealed class CoopHud
         CoopUiFactory.AddLayout(_btnQuickJoin.gameObject, preferredHeight: 28f, preferredWidth: 108f);
 
         // List container box
-        var listBox = CoopUiFactory.CreatePanel("LobbyListBox", browserCard.transform, CoopUiFactory.BgInput, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var listBox = CoopUiFactory.CreatePanel("LobbyListBox", browserCard.transform, CoopUiFactory.BgInput, rounded: false, raycast: false);
         CoopUiFactory.AddLayout(listBox.gameObject, preferredHeight: 158f);
         CoopUiFactory.AddVLayout(listBox.gameObject, spacing: 6f, padH: 8, padV: 8);
 
@@ -880,7 +876,7 @@ internal sealed class CoopHud
         for (int i = 0; i < LobbiesPerPage; i++)
         {
             int slot = i;
-            var row = CoopUiFactory.CreatePanel($"LobbyRow_{i}", listBox.transform, CoopUiFactory.BgRow, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+            var row = CoopUiFactory.CreatePanel($"LobbyRow_{i}", listBox.transform, CoopUiFactory.BgRow, rounded: false, raycast: false);
             CoopUiFactory.AddHLayout(row.gameObject, spacing: 8f, padH: 10, padV: 6, alignment: TextAnchor.MiddleLeft);
             CoopUiFactory.AddLayout(row.gameObject, preferredHeight: 42f);
 
@@ -913,7 +909,7 @@ internal sealed class CoopHud
         CoopUiFactory.AddLayout(_lobbyPageRowGo, preferredHeight: 26f);
 
         _btnPrevPage = CoopUiFactory.CreateButton(
-            "PrevPage", _lobbyPageRowGo.transform, "◀",
+            "PrevPage", _lobbyPageRowGo.transform, "<",
             CoopUiFactory.Secondary, CoopUiFactory.SecondaryHover, CoopUiFactory.SecondaryPress,
             12f, FontStyles.Bold, () =>
             {
@@ -925,7 +921,7 @@ internal sealed class CoopHud
         CoopUiFactory.AddLayout(_lobbyPageText.gameObject, preferredHeight: 26f, preferredWidth: 70f);
 
         _btnNextPage = CoopUiFactory.CreateButton(
-            "NextPage", _lobbyPageRowGo.transform, "▶",
+            "NextPage", _lobbyPageRowGo.transform, ">",
             CoopUiFactory.Secondary, CoopUiFactory.SecondaryHover, CoopUiFactory.SecondaryPress,
             12f, FontStyles.Bold, () =>
             {
@@ -941,7 +937,8 @@ internal sealed class CoopHud
         _inLobbySection = CoopUiFactory.CreateUIObject("InLobbySection", parent);
         CoopUiFactory.AddVLayout(_inLobbySection, spacing: 12f, padH: 0, padV: 0);
 
-        var lobbyCard = CoopUiFactory.CreatePanel("CurrentLobbyCard", _inLobbySection.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var lobbyCard = CoopUiFactory.CreatePanel("CurrentLobbyCard", _inLobbySection.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(lobbyCard.gameObject, CoopUiFactory.Accent);
         CoopUiFactory.AddVLayout(lobbyCard.gameObject, spacing: 8f, padH: 14, padV: 12);
 
         var lobbyHeader = CoopUiFactory.CreateUIObject("Header", lobbyCard.transform);
@@ -979,7 +976,8 @@ internal sealed class CoopHud
         _lobbySceneText = CoopUiFactory.CreateText("SceneText", lobbyCard.transform, "Сцена: —", 13f, CoopUiFactory.TextMuted);
         CoopUiFactory.AddLayout(_lobbySceneText.gameObject, preferredHeight: 20f);
 
-        var partnerCard = CoopUiFactory.CreatePanel("PartnerCard", _inLobbySection.transform, CoopUiFactory.BgCard, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+        var partnerCard = CoopUiFactory.CreatePanel("PartnerCard", _inLobbySection.transform, CoopUiFactory.BgCard, rounded: false, raycast: false);
+        CoopUiFactory.AddAccentBar(partnerCard.gameObject, CoopUiFactory.Accent);
         CoopUiFactory.AddVLayout(partnerCard.gameObject, spacing: 8f, padH: 14, padV: 12);
 
         var partnerHeader = CoopUiFactory.CreateUIObject("Header", partnerCard.transform);
@@ -996,7 +994,7 @@ internal sealed class CoopHud
 
         for (int i = 0; i < MaxMenuTeammates; i++)
         {
-            var rowPanel = CoopUiFactory.CreatePanel($"TeammateRow_{i}", partnerCard.transform, CoopUiFactory.BgRow, rounded: true, raycast: false, outlineColor: CoopUiFactory.BorderSubtle);
+            var rowPanel = CoopUiFactory.CreatePanel($"TeammateRow_{i}", partnerCard.transform, CoopUiFactory.BgRow, rounded: false, raycast: false);
             CoopUiFactory.AddVLayout(rowPanel.gameObject, spacing: 5f, padH: 10, padV: 7);
 
             var topLine = CoopUiFactory.CreateUIObject("TopLine", rowPanel.transform);
@@ -1107,10 +1105,6 @@ internal sealed class CoopHud
         int peerCount = peers.Count;
         bool hasPartner = peerCount > 0;
         bool dummyPreview = !hasPartner && _partnerNativeHud != null && _partnerNativeHud.IsActiveOnScreen;
-
-        _hudStatusDot.color = hasPartner
-            ? (_session.PeerReady ? CoopUiFactory.StatusOnline : CoopUiFactory.StatusWarn)
-            : (dummyPreview ? CoopUiFactory.Accent : (inLobby || _session.IsConnecting ? CoopUiFactory.StatusWarn : CoopUiFactory.StatusOffline));
 
         if (peerCount == 1)
             _hudTitleText.text = peers[0].Name;
@@ -1320,7 +1314,7 @@ internal sealed class CoopHud
             float ratio = Mathf.Clamp01((float)hp / Math.Max(1, maxHp));
             fillRect.anchorMax = new Vector2(ratio, 1f);
             fillImg.color = ratio > 0.5f
-                ? CoopUiFactory.StatusOnline
+                ? CoopUiFactory.Accent
                 : (ratio > 0.25f ? CoopUiFactory.StatusWarn : CoopUiFactory.StatusDanger);
             label.text = $"{prefix}{hp} / {maxHp}";
         }

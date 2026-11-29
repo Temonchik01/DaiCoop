@@ -8,48 +8,50 @@ namespace DaiCoop.UI;
 
 internal static class CoopUiFactory
 {
-    // Color palette
-    public static readonly Color BgBackdrop = new(0.02f, 0.03f, 0.05f, 0.62f);
-    public static readonly Color BgWindow = new(0.06f, 0.08f, 0.12f, 0.96f);
-    public static readonly Color BgHeader = new(0.09f, 0.12f, 0.17f, 0.98f);
-    public static readonly Color BgCard = new(0.10f, 0.14f, 0.20f, 0.94f);
-    public static readonly Color BgRow = new(0.07f, 0.10f, 0.15f, 0.96f);
-    public static readonly Color BgHud = new(0.06f, 0.08f, 0.12f, 0.84f);
-    public static readonly Color BgInput = new(0.04f, 0.06f, 0.09f, 0.98f);
-    public static readonly Color BgTrack = new(0.04f, 0.06f, 0.09f, 0.96f);
-    public static readonly Color BorderSubtle = new(0.22f, 0.30f, 0.40f, 0.85f);
+    public static readonly Color BgBackdrop = new(0f, 0f, 0f, 0.70f);
+    public static readonly Color BgWindow = new(0.067f, 0.067f, 0.067f, 0.97f);
+    public static readonly Color BgHeader = new(0.98f, 0.506f, 0.184f, 1f);
+    public static readonly Color BgCard = new(0.12f, 0.12f, 0.12f, 1f);
+    public static readonly Color BgRow = new(0.17f, 0.17f, 0.17f, 1f);
+    public static readonly Color BgHud = new(0.10f, 0.10f, 0.10f, 0.62f);
+    public static readonly Color BgInput = new(0.04f, 0.04f, 0.04f, 1f);
+    public static readonly Color BgTrack = new(0.04f, 0.04f, 0.04f, 0.90f);
+    public static readonly Color BorderSubtle = new(0.30f, 0.30f, 0.30f, 0.90f);
 
-    public static readonly Color Accent = new(0.14f, 0.68f, 0.90f, 1f);
-    public static readonly Color AccentHover = new(0.22f, 0.77f, 0.98f, 1f);
-    public static readonly Color AccentPress = new(0.10f, 0.54f, 0.74f, 1f);
+    public static readonly Color Accent = new(0.98f, 0.506f, 0.184f, 1f);
+    public static readonly Color AccentHover = new(1f, 0.62f, 0.34f, 1f);
+    public static readonly Color AccentPress = new(0.902f, 0.325f, 0.11f, 1f);
 
-    public static readonly Color Secondary = new(0.17f, 0.22f, 0.30f, 1f);
-    public static readonly Color SecondaryHover = new(0.24f, 0.31f, 0.41f, 1f);
-    public static readonly Color SecondaryPress = new(0.13f, 0.17f, 0.24f, 1f);
+    public static readonly Color Secondary = new(0.21f, 0.21f, 0.21f, 1f);
+    public static readonly Color SecondaryHover = new(0.45f, 0.26f, 0.13f, 1f);
+    public static readonly Color SecondaryPress = new(0.14f, 0.14f, 0.14f, 1f);
 
-    public static readonly Color Danger = new(0.80f, 0.21f, 0.26f, 1f);
-    public static readonly Color DangerHover = new(0.92f, 0.28f, 0.33f, 1f);
-    public static readonly Color DangerPress = new(0.64f, 0.15f, 0.19f, 1f);
+    public static readonly Color Danger = new(0.82f, 0.20f, 0.20f, 1f);
+    public static readonly Color DangerHover = new(0.92f, 0.28f, 0.26f, 1f);
+    public static readonly Color DangerPress = new(0.64f, 0.14f, 0.14f, 1f);
 
-    public static readonly Color TextPrimary = new(0.94f, 0.96f, 0.99f, 1f);
-    public static readonly Color TextMuted = new(0.62f, 0.70f, 0.80f, 1f);
-    public static readonly Color TextPlaceholder = new(0.45f, 0.52f, 0.62f, 1f);
+    public static readonly Color TextPrimary = new(1f, 1f, 1f, 1f);
+    public static readonly Color TextMuted = new(0.62f, 0.62f, 0.62f, 1f);
+    public static readonly Color TextPlaceholder = new(0.42f, 0.42f, 0.42f, 1f);
 
-    public static readonly Color StatusOnline = new(0.20f, 0.84f, 0.48f, 1f);
-    public static readonly Color StatusWarn = new(0.96f, 0.76f, 0.22f, 1f);
-    public static readonly Color StatusDanger = new(0.94f, 0.28f, 0.34f, 1f);
-    public static readonly Color StatusOffline = new(0.48f, 0.54f, 0.62f, 1f);
+    public static readonly Color StatusOnline = new(0.40f, 0.85f, 0.45f, 1f);
+    public static readonly Color StatusWarn = new(1f, 0.72f, 0.20f, 1f);
+    public static readonly Color StatusDanger = new(0.93f, 0.26f, 0.22f, 1f);
+    public static readonly Color StatusOffline = new(0.45f, 0.45f, 0.45f, 1f);
+
+    private const string GameFontName = "Geologica-SemiBold SDF";
 
     private static Sprite _roundedSprite;
     private static Sprite _circleSprite;
     private static TMP_FontAsset _cachedFont;
+    private static float _nextFontSearchAt;
 
     public static Sprite RoundedSprite
     {
         get
         {
             if (_roundedSprite == null)
-                _roundedSprite = CreateRoundedRectSprite(32, 7);
+                _roundedSprite = CreateRoundedRectSprite(32, 2);
             return _roundedSprite;
         }
     }
@@ -64,48 +66,37 @@ internal static class CoopUiFactory
         }
     }
 
+    public static bool HasGameFont => _cachedFont != null;
+
     public static TMP_FontAsset ResolveFont()
     {
         if (_cachedFont != null) return _cachedFont;
 
-        try
+        // The game's font is only in memory once a scene that uses it has loaded, so retry with a throttle.
+        if (Time.realtimeSinceStartup >= _nextFontSearchAt)
         {
-            if (TMP_Settings.defaultFontAsset != null)
-            {
-                _cachedFont = TMP_Settings.defaultFontAsset;
-                return _cachedFont;
-            }
-        }
-        catch { }
-
-        try
-        {
+            _nextFontSearchAt = Time.realtimeSinceStartup + 1f;
             var fonts = Resources.FindObjectsOfTypeAll<TMP_FontAsset>();
-            if (fonts != null && fonts.Length > 0)
+            for (int i = 0; i < fonts.Length; i++)
             {
-                for (int i = 0; i < fonts.Length; i++)
+                if (fonts[i] != null && fonts[i].name == GameFontName)
                 {
-                    if (fonts[i] != null)
-                    {
-                        _cachedFont = fonts[i];
-                        return _cachedFont;
-                    }
+                    _cachedFont = fonts[i];
+                    return _cachedFont;
                 }
             }
         }
-        catch { }
 
-        return null;
+        return TMP_Settings.instance != null ? TMP_Settings.defaultFontAsset : null;
     }
 
     public static void ApplyFontToHierarchy(GameObject root, TMP_FontAsset font)
     {
         if (root == null || font == null) return;
         var texts = root.GetComponentsInChildren<TextMeshProUGUI>(true);
-        if (texts == null) return;
         for (int i = 0; i < texts.Length; i++)
         {
-            if (texts[i] != null && texts[i].font == null)
+            if (texts[i] != null && texts[i].font != font)
                 texts[i].font = font;
         }
     }
@@ -223,6 +214,33 @@ internal static class CoopUiFactory
         btn.colors = colors;
     }
 
+    public static void AddAccentBar(GameObject panel, Color color, float width = 4f)
+    {
+        var bar = CreatePanel("AccentBar", panel.transform, color, rounded: false, raycast: false);
+        bar.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+        var rt = bar.rectTransform;
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 0.5f);
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = new Vector2(width, 0f);
+    }
+
+    public static GameObject CreateKeyHint(string name, Transform parent, string key, string label, float height)
+    {
+        var root = CreateUIObject(name, parent);
+        AddHLayout(root, spacing: 6f, alignment: TextAnchor.MiddleRight);
+
+        var keyBox = CreatePanel("Key", root.transform, Accent, rounded: true, raycast: false, outlineColor: TextPrimary);
+        AddLayout(keyBox.gameObject, preferredHeight: height, preferredWidth: height + 12f);
+        var keyText = CreateText("Text", keyBox.transform, key, height * 0.55f, TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+        Stretch(keyText.gameObject);
+
+        var labelText = CreateText("Label", root.transform, label, height * 0.65f, TextPrimary, TextAlignmentOptions.MidlineLeft);
+        AddLayout(labelText.gameObject, preferredHeight: height);
+        return root;
+    }
+
     public static LayoutElement AddLayout(GameObject go, float preferredHeight = -1f, float preferredWidth = -1f, float flexibleWidth = -1f, float minHeight = -1f)
     {
         var le = go.AddComponent<LayoutElement>();
@@ -267,7 +285,7 @@ internal static class CoopUiFactory
         out Image fillImage,
         out TextMeshProUGUI labelText)
     {
-        var track = CreatePanel(name, parent, BgTrack, rounded: true, raycast: false, outlineColor: BorderSubtle);
+        var track = CreatePanel(name, parent, BgTrack, rounded: true, raycast: false);
         AddLayout(track.gameObject, preferredHeight: height);
 
         var fill = CreatePanel("Fill", track.transform, StatusOnline, rounded: true, raycast: false);
