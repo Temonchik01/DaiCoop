@@ -105,7 +105,7 @@ internal sealed class PlayerSyncModule : ICoopModule
         peer.Visual = new RemotePlayerVisual(clone, _local.ResolveFlashlight(), _assets);
         if (!string.IsNullOrEmpty(peer.Weapon))
             peer.Visual.SetWeapon(peer.Weapon);
-        _lastSentWeapon = string.Empty;
+        _lastSentWeapon = null;
         Plugin.Log.LogInfo($"[COOP] Заспавнено візуал '{characterId}' для {peer.Name} у сцені {SceneManager.GetActiveScene().name}.");
     }
 
@@ -300,7 +300,14 @@ internal sealed class PlayerSyncModule : ICoopModule
 
     public void OnSceneChanged(string oldScene, string newScene)
     {
-        _lastSentWeapon = string.Empty;
+        // null forces a resend even when the new scene's weapon is "" (unarmed in the hub).
+        _lastSentWeapon = null;
+        for (int i = 0; i < _session.PeerList.Count; i++)
+        {
+            var peer = _session.PeerList[i];
+            peer.Weapon = string.Empty;
+            peer.Visual?.SetWeapon(string.Empty);
+        }
     }
 
     public void OnSessionReset()
