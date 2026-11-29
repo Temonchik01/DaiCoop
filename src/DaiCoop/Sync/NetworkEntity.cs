@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using DaiCoop.Enemies;
 using UnityEngine;
 
 namespace DaiCoop.Sync;
@@ -11,6 +12,7 @@ internal sealed class NetworkEntity
     public int Wave;
     public string Scene;
     public string Kind;
+    public IEnemyProfile Profile;
     public string HierarchyKey;
     public GameObject Root;
     public bool IsHostOwned = true;
@@ -20,6 +22,7 @@ internal sealed class NetworkEntity
     public ulong TargetPeerId;
     public ulong LastSnapshotSender;
     public uint LastSnapshotSeq;
+    public float LastSnapshotSentAt;
 
     public SyncAspectMask AspectMask { get; private set; }
     public List<ISyncAspect> Aspects { get; } = new();

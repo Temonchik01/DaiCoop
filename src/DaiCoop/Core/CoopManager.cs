@@ -63,7 +63,7 @@ public sealed class CoopManager : MonoBehaviour
 
         _metrics = new NetworkMetrics(Session);
         PlayerSync = new PlayerSyncModule(Session, LocalPlayer, Assets);
-        WeaponSync = new WeaponSyncModule(Session, LocalPlayer, id => PlayerSync.GetVisualForPeer(id));
+        WeaponSync = new WeaponSyncModule(Session, LocalPlayer, id => PlayerSync.GetVisualForPeer(id), rb => Entities != null && Entities.CanApplyRemoteImpulse(rb));
         Entities = new NetworkEntityRegistry(
             Session,
             GetActiveEntitySyncScene,

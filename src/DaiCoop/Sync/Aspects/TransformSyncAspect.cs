@@ -1,41 +1,45 @@
 using System.IO;
-using DaiCoop.Core;
 using UnityEngine;
 
 namespace DaiCoop.Sync.Aspects;
 
+// Remote entities replay a short buffer of timestamped snapshots a fixed delay behind the sender,
+// so motion stays smooth at the send rate (fast spins, dashes) instead of chasing the newest packet.
 internal sealed class TransformSyncAspect : ISyncAspect
 {
+    private const int BufferSize = 8;
+    private const float InterpolationDelay = 0.1f;
+    private const float SendInterval = 0.05f;
+    private const float TeleportDistance = 4f;
+
+    private struct Sample
+    {
+        public float Time;
+        public Vector3 Pos;
+        public Quaternion Rot;
+    }
+
     private Vector3 _lastSentPos;
     private Quaternion _lastSentRot = Quaternion.identity;
     private bool _hasSent;
-
-    private Vector3 _targetPos;
-    private Quaternion _targetRot = Quaternion.identity;
-    private Vector3 _receivedVel;   // estimated velocity between last two received snapshots
-    private Vector3 _lastRawPos;    // raw received pos (not extrapolated) - used for velocity estimate
-    private float _receivedAt;
-    private bool _hasTarget;
     private float _lastSampleTime;
     private Vector3 _lastSamplePos;
     private bool _hasSample;
 
+    private readonly Sample[] _buffer = new Sample[BufferSize];
+    private int _count;
+    private float _clockOffset;
+    private bool _hasClockOffset;
+
     public float EstimatedHorizontalSpeed { get; private set; }
     public SyncAspectMask Mask => SyncAspectMask.Transform;
 
-    public void OnAttached(NetworkEntity entity, bool isLocalAuthoritative)
-    {
-        if (entity.Root != null)
-        {
-            _targetPos = entity.Root.transform.position;
-            _targetRot = entity.Root.transform.rotation;
-        }
-    }
+    public void OnAttached(NetworkEntity entity, bool isLocalAuthoritative) { }
 
     public void OnAuthorityChanged(NetworkEntity entity, bool isLocalAuthoritative)
     {
         _hasSent = false;
-        if (isLocalAuthoritative) _hasTarget = false;
+        if (isLocalAuthoritative) _count = 0;
     }
 
     public void OnDetached(NetworkEntity entity) { }
@@ -83,44 +87,61 @@ internal sealed class TransformSyncAspect : ISyncAspect
         var rot = new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         if (!float.IsFinite(pos.x) || !float.IsFinite(pos.y) || !float.IsFinite(pos.z)) return;
 
-        float now = Time.realtimeSinceStartup;
-        if (_hasTarget)
-        {
-            // Use _lastRawPos (not extrapolated _targetPos) so velocity estimate stays accurate.
-            // Using _targetPos would cause delta=0 jitter when pos catches up to the extrapolated target.
-            float elapsed = now - _receivedAt;
-            if (elapsed > 0.005f && elapsed < 0.5f)
-            {
-                Vector3 delta = pos - _lastRawPos;
-                delta.y = 0f;
-                _receivedVel = delta / elapsed;
-            }
-            else if (elapsed >= 0.5f)
-            {
-                _receivedVel = Vector3.zero; // stale - entity stopped or teleported
-            }
-        }
-        _lastRawPos = pos;
-        _receivedAt = now;
+        // Samples stay on the sender's clock; the offset only maps render time, so re-estimating it never reorders samples.
+        // The smallest arrival-minus-send offset belongs to the least delayed packet; drift up slowly for clock drift.
+        float time = entity.LastSnapshotSentAt;
+        float offset = Time.realtimeSinceStartup - time;
+        _clockOffset = !_hasClockOffset || offset < _clockOffset ? offset : Mathf.Lerp(_clockOffset, offset, 0.02f);
+        _hasClockOffset = true;
 
-        // Apply dead-reckoning: shift target ahead by half RTT to compensate for network latency.
-        // Clamped to 150ms max so a momentarily spiked RTT doesn't overshoot into walls.
-        float halfRttSec = Mathf.Clamp(CoopManager.Instance?.Metrics?.RttMilliseconds ?? 0f, 0f, 300f) * 0.0005f;
-        _targetPos = pos + _receivedVel * halfRttSec;
-        _targetPos.y = pos.y; // keep Y authoritative; horizontal extrapolation only
-        _targetRot = rot;
-        _hasTarget = true;
+        if (_count > 0)
+        {
+            var last = _buffer[_count - 1];
+            if (time <= last.Time) return;
+            if ((pos - last.Pos).sqrMagnitude > TeleportDistance * TeleportDistance)
+                _count = 0;
+            // Stationary entities stop sending; hold the old pose until one interval before the new one
+            // so a start after a long pause does not get smeared across the whole gap.
+            else if (time - last.Time > SendInterval * 2f)
+                Push(time - SendInterval, last.Pos, last.Rot);
+        }
+        Push(time, pos, rot);
+    }
+
+    private void Push(float time, Vector3 pos, Quaternion rot)
+    {
+        if (_count == BufferSize)
+        {
+            for (int i = 1; i < BufferSize; i++) _buffer[i - 1] = _buffer[i];
+            _count--;
+        }
+        _buffer[_count++] = new Sample { Time = time, Pos = pos, Rot = rot };
     }
 
     public void TickLocal(NetworkEntity entity, float dt) { }
 
     public void TickRemote(NetworkEntity entity, float dt)
     {
-        if (!_hasTarget || entity.Dead || entity.Root == null || dt <= 0f) return;
-        var t = entity.Root.transform;
-        float blend = Mathf.Clamp01(dt * 16f);
-        t.position = Vector3.Distance(t.position, _targetPos) > 4f
-            ? _targetPos : Vector3.Lerp(t.position, _targetPos, blend);
-        t.rotation = Quaternion.Slerp(t.rotation, _targetRot, blend);
+        if (_count == 0 || entity.Dead || entity.Root == null) return;
+
+        float renderTime = Time.realtimeSinceStartup - _clockOffset - InterpolationDelay;
+        int drop = 0;
+        while (_count - drop >= 2 && _buffer[drop + 1].Time <= renderTime) drop++;
+        if (drop > 0)
+        {
+            for (int i = drop; i < _count; i++) _buffer[i - drop] = _buffer[i];
+            _count -= drop;
+        }
+
+        var from = _buffer[0];
+        if (_count < 2 || renderTime <= from.Time)
+        {
+            entity.Root.transform.SetPositionAndRotation(from.Pos, from.Rot);
+            return;
+        }
+
+        var to = _buffer[1];
+        float f = Mathf.InverseLerp(from.Time, to.Time, renderTime);
+        entity.Root.transform.SetPositionAndRotation(Vector3.Lerp(from.Pos, to.Pos, f), Quaternion.Slerp(from.Rot, to.Rot, f));
     }
 }

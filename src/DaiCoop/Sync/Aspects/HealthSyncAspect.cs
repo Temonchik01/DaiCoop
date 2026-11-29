@@ -11,6 +11,8 @@ internal sealed class HealthSyncAspect : ISyncAspect
     public bool DamageUnblocked { get; private set; }
     private int _lastSentHp = -1;
     private bool _lastSentAlive = true;
+    private bool _restoreBlockDamage;
+    private bool _restoreBlockDie;
 
     public SyncAspectMask Mask => SyncAspectMask.Health;
 
@@ -70,16 +72,48 @@ internal sealed class HealthSyncAspect : ISyncAspect
         if (Health == null || entity.Dead) return;
         if (!alive)
         {
-            if (!DamageUnblocked) { Health.UnblockDamage(); DamageUnblocked = true; }
-            Health.Damage(Math.Max(10000, Health.CurrentHealth + 1000), null);
-            if (Health.CurrentHealth <= 0)
-            {
-                entity.Dead = true;
-                Plugin.Log.LogInfo($"[COOP SYNC] Guest entity {entity.NetId} ({entity.Kind}) died with host");
-            }
+            ApplyRemoteDeath(entity);
             return;
         }
         if (hp > 0) Health.currentHealth = hp;
+    }
+
+    // Runs Daisen's own hit pipeline (blood, reactions, hit markers, essence) on a copy this peer does not own.
+    // Death belongs to the owner, so it stays blocked and the copy is kept alive until the owner's Death event.
+    public void BeginLocalHit()
+    {
+        _restoreBlockDamage = Health._isBlockDamage;
+        _restoreBlockDie = Health._isBlockDie;
+        Health.UnblockDamage();
+        Health.BlockDie();
+    }
+
+    public void EndLocalHit()
+    {
+        if (_restoreBlockDamage) Health.BlockDamage();
+        if (!_restoreBlockDie) Health.UnblockDie();
+        if (Health.currentHealth <= 0) Health.currentHealth = 1;
+    }
+
+    public void PlayRemoteHit(NetworkEntity entity, int damage, GameObject attacker, Vector3 hitPoint, Vector3 hitNormal, bool hasHitData)
+    {
+        if (Health == null || entity.Dead || !Health.IsAlive) return;
+        BeginLocalHit();
+        if (hasHitData) Health.Damage(damage, attacker, hitPoint, hitNormal);
+        else Health.Damage(damage, attacker);
+        EndLocalHit();
+    }
+
+    public void ApplyRemoteDeath(NetworkEntity entity)
+    {
+        if (Health == null || entity.Dead) return;
+        if (!DamageUnblocked) { Health.UnblockDamage(); DamageUnblocked = true; }
+        Health.Damage(Math.Max(10000, Health.CurrentHealth + 1000), null);
+        if (Health.CurrentHealth <= 0)
+        {
+            entity.Dead = true;
+            Plugin.Log.LogInfo($"[COOP SYNC] Guest entity {entity.NetId} ({entity.Kind}) died with host");
+        }
     }
 
     public void TickLocal(NetworkEntity entity, float dt) { }

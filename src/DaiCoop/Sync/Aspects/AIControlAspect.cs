@@ -48,19 +48,10 @@ internal sealed class AIControlAspect : ISyncAspect
         }
     }
 
+    // Movers are handled by RemoteBodyAspect; this only pauses the decision making.
     private void SetPaused(GameObject root, bool pause)
     {
-        if (_profile != null)
-        {
-            _profile.SetAIPaused(root, pause);
-            return;
-        }
-        var nav = root.GetComponentInChildren<PhysicalNavAgent>();
-        if (nav != null)
-        {
-            if (pause) nav.Stop();
-            nav.enabled = !pause;
-        }
+        if (_profile != null) _profile.SetAIPaused(root, pause);
     }
 
     public void UpdateHostTarget(NetworkEntity entity, Transform host, Transform guest)

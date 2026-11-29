@@ -6,7 +6,7 @@ Current mod version: `0.19.0` (protocol version `24`).
 
 ## Architecture & Repository Structure
 
-DaiCoop uses a universal **NetworkEntity + ISyncAspect** engine (`src/DaiCoop/Sync/`) so enemies, NPCs, props, and `MoveTool` objects automatically synchronize via composable aspects (`Transform`, `Physics`, `Health`, `HonamiAnimator`, `Combat`, `AI`) without writing per-component networking boilerplate.
+DaiCoop uses a universal **NetworkEntity + ISyncAspect** engine (`src/DaiCoop/Sync/`) so enemies, NPCs, props, and `MoveTool` objects automatically synchronize via composable aspects (`Transform`, `Physics`, `Health`, `HonamiAnimator`, `Combat`, `AI`, `AiState`, `RemoteBody`) without writing per-component networking boilerplate.
 
 ```text
 DaiCoop/

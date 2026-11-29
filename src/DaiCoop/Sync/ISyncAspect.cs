@@ -12,7 +12,8 @@ internal enum SyncAspectMask : byte
     Health = 1 << 2,
     Animator = 1 << 3,
     Combat = 1 << 4,
-    AI = 1 << 5
+    AI = 1 << 5,
+    AiState = 1 << 6
 }
 
 internal interface ISyncAspect

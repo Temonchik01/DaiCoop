@@ -16,6 +16,7 @@ internal sealed class WeaponSyncModule : ICoopModule
     private readonly CoopSession _session;
     private readonly LocalPlayerTracker _local;
     private readonly Func<CSteamID, RemotePlayerVisual> _getRemoteVisual;
+    private readonly Func<Rigidbody, bool> _canApplyImpulse;
 
     private IntPtr _capturedWeapon;
     private Vector3 _capturedAimOrigin;
@@ -23,11 +24,12 @@ internal sealed class WeaponSyncModule : ICoopModule
     private IntPtr _trackedOverheatWeapon;
     private bool _wasOverheated;
 
-    public WeaponSyncModule(CoopSession session, LocalPlayerTracker local, Func<CSteamID, RemotePlayerVisual> getRemoteVisual)
+    public WeaponSyncModule(CoopSession session, LocalPlayerTracker local, Func<CSteamID, RemotePlayerVisual> getRemoteVisual, Func<Rigidbody, bool> canApplyImpulse)
     {
         _session = session;
         _local = local;
         _getRemoteVisual = getRemoteVisual;
+        _canApplyImpulse = canApplyImpulse;
     }
 
     public void RegisterPackets(PacketRouter router)
@@ -158,7 +160,7 @@ internal sealed class WeaponSyncModule : ICoopModule
 
         foreach (var col in Physics.OverlapSphere(hitPoint, 0.4f))
         {
-            if (col?.attachedRigidbody != null && !col.attachedRigidbody.isKinematic)
+            if (col != null && _canApplyImpulse(col.attachedRigidbody))
                 col.attachedRigidbody.AddForceAtPosition((hitPoint - startPos).normalized * 12f, hitPoint, ForceMode.Impulse);
         }
     }

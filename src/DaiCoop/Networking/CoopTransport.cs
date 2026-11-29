@@ -11,7 +11,7 @@ namespace DaiCoop.Networking;
 internal static class CoopTransport
 {
     private const uint Magic = 0x44414943; // DAIC
-    internal const byte Version = 24;
+    internal const byte Version = 28;
     private const int Channel = 7;
     private const int MaxPacketSize = 2048;
     private const int HeaderSize = 18;

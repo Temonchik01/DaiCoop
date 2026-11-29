@@ -1,3 +1,4 @@
+using System;
 using DaiCoop.Enemies;
 using DaiCoop.Sync.Aspects;
 using Daisen.AI;
@@ -13,12 +14,14 @@ namespace DaiCoop.Sync;
 // Adding a new enemy, NPC, or prop in Daisen requires zero per-component sync boilerplate.
 internal static class SyncAspectBuilder
 {
-    public static void AttachDefaultAspects(NetworkEntity entity, bool isLocalAuthoritative)
+    public static void AttachDefaultAspects(NetworkEntity entity, bool isLocalAuthoritative, Action<NetworkEntity, byte, bool> sendAiState)
     {
         var root = entity.Root;
         if (root == null) return;
 
         var profile = EnemyProfileRegistry.FindFor(root);
+        entity.Profile = profile;
+        var aiState = new AiStateSyncAspect(profile?.GetBrain(root), profile, sendAiState);
 
         // 1. Transform is always synced
         entity.AddAspect(new TransformSyncAspect(), isLocalAuthoritative);
@@ -43,7 +46,7 @@ internal static class SyncAspectBuilder
         var animator = profile?.GetAnimator(root) ?? root.GetComponentInChildren<HonamiAnimator>(true);
         var npcAction = root.GetComponentInChildren<HonamiNPCStaticAction>(true);
         if (animator != null)
-            entity.AddAspect(new HonamiAnimatorSyncAspect(animator, profile, npcAction), isLocalAuthoritative);
+            entity.AddAspect(new HonamiAnimatorSyncAspect(animator, profile, npcAction, aiState.IsValid), isLocalAuthoritative);
 
         // 5. Combat (any entity with ProjectileShoot / RaycastShoot / AreaRaycastShoot)
         var combat = new CombatSyncAspect(root);
@@ -53,5 +56,14 @@ internal static class SyncAspectBuilder
         // 6. AI control (pause on guest, target host vs guest on host)
         if (hasAI)
             entity.AddAspect(new AIControlAspect(profile), isLocalAuthoritative);
+
+        // 7. Movers (nav agents, flying handlers) stand down on peers that do not own the entity
+        var body = new RemoteBodyAspect(root);
+        if (body.IsValid)
+            entity.AddAspect(body, isLocalAuthoritative);
+
+        // 8. AI state machine replication; after AI control so remote copies are already paused when locked
+        if (aiState.IsValid)
+            entity.AddAspect(aiState, isLocalAuthoritative);
     }
 }
