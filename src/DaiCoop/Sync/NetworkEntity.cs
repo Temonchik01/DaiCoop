@@ -7,19 +7,29 @@ internal sealed class NetworkEntity
 {
     public int NetId;
     public int LocalGuestId = -1;
+    public readonly Dictionary<ulong, int> GuestLocalIds = new();
     public int Wave;
     public string Scene;
     public string Kind;
     public string HierarchyKey;
     public GameObject Root;
     public bool IsHostOwned = true;
+    public ulong OwnerSteamId;
     public bool Dead;
     public bool TargetGuest;
+    public ulong TargetPeerId;
+    public ulong LastSnapshotSender;
+    public uint LastSnapshotSeq;
 
     public SyncAspectMask AspectMask { get; private set; }
     public List<ISyncAspect> Aspects { get; } = new();
 
-    public bool IsLocalAuthoritative(bool localIsHost) => IsHostOwned == localIsHost;
+    public bool IsLocalAuthoritative(bool localIsHost, ulong localSteamId = 0)
+    {
+        if (IsHostOwned) return localIsHost;
+        if (localIsHost) return false;
+        return OwnerSteamId == 0 || localSteamId == 0 || OwnerSteamId == localSteamId;
+    }
 
     public void AddAspect(ISyncAspect aspect, bool isLocalAuthoritative)
     {
@@ -36,13 +46,19 @@ internal sealed class NetworkEntity
         return null;
     }
 
-    public void SetHostOwned(bool hostOwned, bool localIsHost)
+    public void SetAuthority(bool hostOwned, ulong ownerSteamId, bool localIsHost, ulong localSteamId)
     {
-        if (IsHostOwned == hostOwned) return;
+        ulong normalizedOwner = hostOwned ? 0UL : ownerSteamId;
+        bool wasAuth = IsLocalAuthoritative(localIsHost, localSteamId);
+        if (IsHostOwned == hostOwned && OwnerSteamId == normalizedOwner) return;
         IsHostOwned = hostOwned;
-        bool auth = IsLocalAuthoritative(localIsHost);
-        for (int i = 0; i < Aspects.Count; i++)
-            Aspects[i].OnAuthorityChanged(this, auth);
+        OwnerSteamId = normalizedOwner;
+        bool nowAuth = IsLocalAuthoritative(localIsHost, localSteamId);
+        if (wasAuth != nowAuth)
+        {
+            for (int i = 0; i < Aspects.Count; i++)
+                Aspects[i].OnAuthorityChanged(this, nowAuth);
+        }
     }
 
     public void DetachAll()

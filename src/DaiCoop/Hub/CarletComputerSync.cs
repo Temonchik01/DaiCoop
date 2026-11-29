@@ -15,13 +15,26 @@ internal sealed class CarletComputerSync
     private const bool GuestMayUseHubComputers = true;
     private readonly CoopSession _session;
     private readonly Dictionary<string, float> _powerRequestAt = new();
+    private readonly Dictionary<string, CarletMotherboard> _computerCache = new();
+    private readonly List<(string Path, CarletMotherboard Pc)> _computerList = new();
+    private readonly Dictionary<string, (byte State, string Account)> _lastSentState = new();
+    private CarletPlayerInteract[] _interactCache;
+    private string _cachedScene;
+    private float _cacheRetryAt;
     private float _syncTimer;
+    private float _fullResyncTimer;
+    private bool _forceFullSync = true;
     private uint _lastSeq;
     private float _lastBlockedAt;
 
     public CarletComputerSync(CoopSession session)
     {
         _session = session;
+    }
+
+    public void MarkDirty()
+    {
+        _forceFullSync = true;
     }
 
     public bool CanUseHubComputer(BaseInteractDetect interactable)
@@ -39,20 +52,39 @@ internal sealed class CarletComputerSync
 
     public void TickHost()
     {
-        _syncTimer += Time.unscaledDeltaTime;
-        if (_syncTimer < 0.5f) return;
+        float dt = Time.unscaledDeltaTime;
+        _syncTimer += dt;
+        _fullResyncTimer += dt;
+        if (!_forceFullSync && _syncTimer < 0.75f) return;
         _syncTimer = 0f;
-        var computers = UnityEngine.Object.FindObjectsOfType<CarletMotherboard>();
-        if (computers == null || computers.Length == 0) return;
 
-        for (int i = 0; i < computers.Length; i++)
+        EnsureCache();
+        if (_computerList.Count == 0) return;
+
+        bool sendAll = _forceFullSync || _fullResyncTimer >= 6f;
+        if (sendAll)
         {
-            var pc = computers[i];
+            _forceFullSync = false;
+            _fullResyncTimer = 0f;
+        }
+
+        for (int i = 0; i < _computerList.Count; i++)
+        {
+            var entry = _computerList[i];
+            var pc = entry.Pc;
             if (pc == null) continue;
-            string path = CoopSession.HierarchyPath(pc.transform);
             byte state = (byte)pc.CurrentState;
             string account = pc.ActiveUser?.AccountName ?? "";
             if (account.Length > 64) account = account.Substring(0, 64);
+
+            if (!sendAll && _lastSentState.TryGetValue(entry.Path, out var prev)
+                && prev.State == state && prev.Account == account)
+            {
+                continue;
+            }
+
+            _lastSentState[entry.Path] = (state, account);
+            string path = entry.Path;
             _session.SendPeer(CoopMessage.CarletState, false, w =>
             {
                 w.Write(_session.CurrentSceneName);
@@ -72,11 +104,9 @@ internal sealed class CarletComputerSync
         var state = (CarletSystemState)reader.ReadByte();
         string hostAccount = reader.ReadString();
 
+        EnsureCache();
         if (GuestMayUseHubComputers && IsLocalPlayerInsideComputer()) return;
-        CarletMotherboard computer = null;
-        foreach (var pc in UnityEngine.Object.FindObjectsOfType<CarletMotherboard>())
-            if (pc != null && CoopSession.HierarchyPath(pc.transform) == path) { computer = pc; break; }
-        if (computer == null) return;
+        if (!_computerCache.TryGetValue(path, out var computer) || computer == null) return;
 
         bool shouldBeOn = state != CarletSystemState.PowerOff && state != CarletSystemState.ShuttingDown;
         bool isOn = computer.CurrentState != CarletSystemState.PowerOff && computer.CurrentState != CarletSystemState.ShuttingDown;
@@ -135,14 +165,53 @@ internal sealed class CarletComputerSync
     public void Reset()
     {
         _powerRequestAt.Clear();
+        _computerCache.Clear();
+        _computerList.Clear();
+        _lastSentState.Clear();
+        _interactCache = null;
+        _cachedScene = null;
+        _cacheRetryAt = 0f;
         _syncTimer = 0f;
+        _fullResyncTimer = 0f;
+        _forceFullSync = true;
         _lastSeq = 0;
     }
 
-    private static bool IsLocalPlayerInsideComputer()
+    private void EnsureCache()
     {
-        foreach (var interact in UnityEngine.Object.FindObjectsOfType<CarletPlayerInteract>())
-            try { if (interact != null && interact._isInComputer) return true; } catch { }
+        string scene = _session.CurrentSceneName;
+        if (_cachedScene == scene && _computerList.Count > 0) return;
+        float now = Time.realtimeSinceStartup;
+        if (_cachedScene == scene && now < _cacheRetryAt) return;
+
+        _cachedScene = scene;
+        _cacheRetryAt = now + 3f;
+        _computerCache.Clear();
+        _computerList.Clear();
+
+        var computers = UnityEngine.Object.FindObjectsOfType<CarletMotherboard>();
+        if (computers != null)
+        {
+            for (int i = 0; i < computers.Length; i++)
+            {
+                var pc = computers[i];
+                if (pc == null) continue;
+                string path = CoopSession.HierarchyPath(pc.transform);
+                _computerCache[path] = pc;
+                _computerList.Add((path, pc));
+            }
+        }
+        _interactCache = UnityEngine.Object.FindObjectsOfType<CarletPlayerInteract>();
+    }
+
+    private bool IsLocalPlayerInsideComputer()
+    {
+        if (_interactCache == null) return false;
+        for (int i = 0; i < _interactCache.Length; i++)
+        {
+            var interact = _interactCache[i];
+            if (interact != null && interact._isInComputer) return true;
+        }
         return false;
     }
 

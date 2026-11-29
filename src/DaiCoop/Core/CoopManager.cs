@@ -62,15 +62,14 @@ public sealed class CoopManager : MonoBehaviour
 
         _metrics = new NetworkMetrics(Session);
         PlayerSync = new PlayerSyncModule(Session, LocalPlayer, Assets);
-        WeaponSync = new WeaponSyncModule(Session, LocalPlayer, () => PlayerSync.RemoteVisual);
+        WeaponSync = new WeaponSyncModule(Session, LocalPlayer, id => PlayerSync.GetVisualForPeer(id));
         Entities = new NetworkEntityRegistry(
             Session,
             GetActiveEntitySyncScene,
             () => Session.BloodstormManager != null ? Session.BloodstormManager.CurrentWave : 0,
             () => LocalPlayer.LocalPlayer,
             () => LocalPlayer.LocalHealth,
-            () => PlayerSync.RemoteVisual?.Root?.transform,
-            () => PlayerSync.GetRemotePlayerSnapshot());
+            id => PlayerSync.GetVisualForPeer(id)?.Root?.transform);
         Training = new TrainingSceneModule(Session);
         Waves = new BloodstormWaveModule(Session, Entities);
         Events = new BloodstormEventModule(Session);
@@ -93,7 +92,7 @@ public sealed class CoopManager : MonoBehaviour
         });
 
         foreach (var m in _modules) m.RegisterPackets(_router);
-        _lobby = new SteamLobbyService(Session, OnPartnerJoined, ContinueSolo);
+        _lobby = new SteamLobbyService(Session, OnPeerJoined, OnPeerLeft, ContinueSolo);
         _partnerNativeHud = new PartnerNativeHud(Session, PlayerSync, LocalPlayer, _metrics);
         _hud = new CoopHud(Session, _lobby, _metrics, _partnerNativeHud, ContinueSolo, () => PlayerSync.TestSpawnDummy());
 
@@ -107,8 +106,8 @@ public sealed class CoopManager : MonoBehaviour
     {
         LocalPlayer.Register(player);
         Assets.PreloadKnownCharacters();
-        if (Session.PartnerSteamId != CSteamID.Nil)
-            PlayerSync.SpawnRemoteVisual();
+        if (Session.HasPartner)
+            PlayerSync.SpawnAllRemoteVisuals();
     }
 
     private string GetActiveEntitySyncScene()
@@ -150,7 +149,7 @@ public sealed class CoopManager : MonoBehaviour
 
             HandleHotkeys();
             PlayerSync.TrackLocalActions();
-            _hud.Tick(PlayerSync.PendingRemoteDeath, PlayerSync.PartnerDeathAt, PlayerSync.PartnerHealth, PlayerSync.PartnerDead);
+            _hud.Tick(PlayerSync.PendingRemoteDeath, PlayerSync.DeadPartnerName, PlayerSync.PartnerHealth, PlayerSync.PartnerDead);
             PlayerSync.UpdateDummyMirror();
             if (PlayerSync.IsDummyActive) WeaponSync.PollLocalOverheat();
 
@@ -192,6 +191,7 @@ public sealed class CoopManager : MonoBehaviour
         {
             float dt = Time.deltaTime;
             foreach (var m in _modules) m.OnLateTick(dt);
+            _hud?.UpdateNameplates();
         }
         catch (Exception ex) { CoopLog.Exception("CRASH", "LateUpdate", ex); }
     }
@@ -256,22 +256,45 @@ public sealed class CoopManager : MonoBehaviour
 
         var sb = new System.Text.StringBuilder(1024);
         sb.AppendLine(header + waveInfo);
-        sb.AppendLine($"Lobby={Session.CurrentLobby.m_SteamID} Host={Session.HostSteamId.m_SteamID} Partner={Session.PartnerName} ({Session.PartnerSteamId.m_SteamID})");
+        sb.Append($"Lobby={Session.CurrentLobby.m_SteamID} Max={Session.MaxLobbyPlayers} Host={Session.HostSteamId.m_SteamID} Peers={Session.PeerList.Count}");
+        for (int i = 0; i < Session.PeerList.Count; i++)
+        {
+            var p = Session.PeerList[i];
+            sb.Append($" [{p.Name}({p.SteamId.m_SteamID}) ready={p.PeerReady} scene={p.SceneLoaded} rtt={p.RttMilliseconds:0}ms]");
+        }
+        sb.AppendLine();
         sb.AppendLine(net);
         sb.AppendLine(PlayerSync.FormatDiagnostics());
         sb.AppendLine(Entities.FormatDiagnostics(true));
         return sb.ToString().TrimEnd();
     }
 
-    private void OnPartnerJoined()
+    private void OnPeerJoined(PeerState peer)
     {
-        ResetSession();
+        if (peer == null) return;
         _lobby.RefreshHostId();
-        Session.PartnerName = SteamFriends.GetFriendPersonaName(Session.PartnerSteamId);
-        Session.StatusText = $"Граєте з {Session.PartnerName}";
-        Plugin.Log.LogInfo($"[COOP] Напарник у лобі: {Session.PartnerName} ({Session.PartnerSteamId.m_SteamID})");
-        PlayerSync.SpawnRemoteVisual();
-        Session.SendPeer(CoopMessage.Hello, true);
+        // Reset session only when transitioning from 0 peers -> 1st peer outside an active run
+        if (Session.PeerList.Count == 1 && Session.SessionScene == null)
+            ResetSession();
+        Session.StatusText = Session.PeerList.Count == 1
+            ? $"Граєте з {peer.Name}"
+            : $"Гравців у лобі: {Session.PeerList.Count + 1}/{Session.MaxLobbyPlayers}";
+        Plugin.Log.LogInfo($"[COOP] Напарник у лобі: {peer.Name} ({peer.SteamId.m_SteamID}), всього гравців: {Session.PeerList.Count + 1}");
+        PlayerSync.SpawnRemoteVisualForPeer(peer);
+        Session.SendToPeer(peer, CoopMessage.Hello, true);
+    }
+
+    private void OnPeerLeft(PeerState peer, string reason)
+    {
+        if (peer == null) return;
+        CoopTransport.Close(peer.SteamId);
+        peer.DestroyVisual();
+        peer.DestroyTargetProxy();
+        Plugin.Log.LogInfo($"[COOP] Гравець вийшов: {peer.Name} ({reason}), залишилось напарників: {Session.PeerList.Count}");
+        if (Session.PeerList.Count > 0)
+            Session.StatusText = $"{peer.Name} вийшов ({Session.PeerList.Count + 1}/{Session.MaxLobbyPlayers})";
+        else if (Session.HasLobby)
+            Session.StatusText = $"Очікування напарників (1/{Session.MaxLobbyPlayers})";
     }
 
     private void ContinueSolo(string reason)
@@ -281,15 +304,15 @@ public sealed class CoopManager : MonoBehaviour
         bool retryWave = inRun && Waves.ShouldRetryHeldWave(manager);
 
         Session.IsConnecting = false;
-        CoopTransport.Close(Session.PartnerSteamId);
+        for (int i = 0; i < Session.PeerList.Count; i++)
+            CoopTransport.Close(Session.PeerList[i].SteamId);
         if (Session.HasLobby) SteamMatchmaking.LeaveLobby(Session.CurrentLobby);
+        Session.ClearPeers();
         Session.CurrentLobby = CSteamID.Nil;
-        Session.PartnerSteamId = CSteamID.Nil;
         Session.HostSteamId = CSteamID.Nil;
         ResetSession();
         Session.MatchAborted = false;
-        Session.PartnerName = "";
-        PlayerSync.DestroyRemoteVisual();
+        PlayerSync.DestroyAllRemoteVisuals();
         Session.StatusText = inRun ? $"{reason} — продовжуєте самостійно" : "Офлайн (F1 - Створити, F2 - Знайти)";
 
         if (retryWave)
@@ -316,32 +339,41 @@ public sealed class CoopManager : MonoBehaviour
         try
         {
             int processed = 0;
-            for (; processed < 64 && CoopTransport.TryRead(Session.PartnerSteamId, Session.CurrentLobby, out var type, out uint seq, out var reader); processed++)
+            for (; processed < 128 && CoopTransport.TryRead(Session, out var sender, out var type, out uint seq, out var reader); processed++)
             {
                 using (reader)
                 {
-                    Session.LastPeerPacketTime = Time.realtimeSinceStartup;
+                    var peer = Session.GetPeer(sender);
+                    if (peer == null) continue;
+                    peer.LastPacketTime = Time.realtimeSinceStartup;
                     if (type == CoopMessage.Hello)
                     {
-                        if (!Session.PeerReady)
+                        if (!peer.PeerReady)
                         {
-                            Session.PeerReady = true;
-                            if (PlayerSync.RemoteVisual == null && LocalPlayer.LocalPlayer != null)
-                                PlayerSync.SpawnRemoteVisual();
-                            Session.SendPeer(CoopMessage.Hello, true);
-                            Session.StatusText = $"P2P з {Session.PartnerName} готовий";
-                            CoopLog.Info("SESSION", $"P2P connected to {Session.PartnerName} ({Session.PartnerSteamId.m_SteamID}), protocol v{CoopTransport.Version}");
-                            if (Session.IsHost) SceneSync.SendHostCurrentScene();
+                            peer.PeerReady = true;
+                            if (peer.Visual == null && LocalPlayer.LocalPlayer != null)
+                                PlayerSync.SpawnRemoteVisualForPeer(peer);
+                            Session.SendToPeer(peer, CoopMessage.Hello, true);
+                            PlayerSync.ResendWeaponTo(peer);
+                            Session.StatusText = Session.PeerList.Count == 1
+                                ? $"P2P з {peer.Name} готовий"
+                                : $"P2P готовий ({Session.PeerList.Count + 1}/{Session.MaxLobbyPlayers})";
+                            CoopLog.Info("SESSION", $"P2P connected to {peer.Name} ({peer.SteamId.m_SteamID}), protocol v{CoopTransport.Version}, peers={Session.PeerList.Count}");
+                            if (Session.IsHost)
+                            {
+                                SceneSync.SendHostCurrentScene(peer);
+                                Hub.OnPeerConnected();
+                            }
                         }
                         continue;
                     }
-                    if (!Session.PeerReady) continue;
-                    try { _router.Dispatch(type, seq, reader); }
-                    catch (Exception ex) { CoopLog.Exception("NET", $"Dispatch {type} seq={seq}", ex); }
+                    if (!peer.PeerReady) continue;
+                    try { _router.Dispatch(sender, type, seq, reader); }
+                    catch (Exception ex) { CoopLog.Exception("NET", $"Dispatch {type} from {peer.Name} seq={seq}", ex); }
                 }
             }
-            if (processed >= 64)
-                CoopLog.ThrottledWarn("NET", "poll_cap_64", 2f, "PollPeerPackets hit 64 packets/frame cap (queue backlog)");
+            if (processed >= 128)
+                CoopLog.ThrottledWarn("NET", "poll_cap_128", 2f, "PollPeerPackets hit 128 packets/frame cap (queue backlog)");
         }
         catch (Exception ex) { CoopLog.Exception("NET", "PollPeerPackets", ex); }
     }

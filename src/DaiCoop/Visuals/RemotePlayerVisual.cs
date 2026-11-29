@@ -167,6 +167,12 @@ public sealed class RemotePlayerVisual
     public void PlayOverheat() => _weaponRig?.TriggerOverheat();
     public void PlayInspect() => _weaponRig?.TriggerInspect();
 
+    public Vector3 GetNameplateWorldPosition()
+    {
+        if (_headBone != null) return _headBone.position + Vector3.up * 0.42f;
+        return Root != null ? Root.transform.position + Vector3.up * 2.15f : Vector3.zero;
+    }
+
     public void UpdateInterpolation(float dt)
     {
         if (Root == null || dt <= 0f) return;

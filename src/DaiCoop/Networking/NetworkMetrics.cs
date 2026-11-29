@@ -1,5 +1,6 @@
 using System.IO;
 using DaiCoop.Core;
+using Steamworks;
 using UnityEngine;
 
 namespace DaiCoop.Networking;
@@ -22,16 +23,16 @@ internal sealed class NetworkMetrics : ICoopModule
 
     public void RegisterPackets(PacketRouter router)
     {
-        router.Register(CoopMessage.Ping, (_, reader) =>
+        router.Register(CoopMessage.Ping, (sender, _, reader) =>
         {
             if (reader.BaseStream.Length - reader.BaseStream.Position >= sizeof(float))
             {
                 float sentAt = reader.ReadSingle();
-                _session.SendPeer(CoopMessage.Pong, false, w => w.Write(sentAt));
+                _session.SendToPeer(sender, CoopMessage.Pong, false, w => w.Write(sentAt));
             }
         });
 
-        router.Register(CoopMessage.Pong, (_, reader) =>
+        router.Register(CoopMessage.Pong, (sender, _, reader) =>
         {
             if (reader.BaseStream.Length - reader.BaseStream.Position >= sizeof(float))
             {
@@ -39,12 +40,27 @@ internal sealed class NetworkMetrics : ICoopModule
                 float ms = (Time.realtimeSinceStartup - sentAt) * 1000f;
                 if (ms >= 0f && ms < 30000f)
                 {
-                    _rttMilliseconds = ms;
-                    _maxRttMilliseconds = Mathf.Max(_maxRttMilliseconds, ms);
+                    var peer = _session.GetPeer(sender);
+                    if (peer != null)
+                    {
+                        peer.RttMilliseconds = ms;
+                        peer.MaxRttMilliseconds = Mathf.Max(peer.MaxRttMilliseconds, ms);
+                    }
+
+                    // Aggregate RTT across active peers
+                    float maxPeerRtt = ms;
+                    for (int i = 0; i < _session.PeerList.Count; i++)
+                    {
+                        if (_session.PeerList[i].PeerReady)
+                            maxPeerRtt = Mathf.Max(maxPeerRtt, _session.PeerList[i].RttMilliseconds);
+                    }
+                    _rttMilliseconds = maxPeerRtt;
+                    _maxRttMilliseconds = Mathf.Max(_maxRttMilliseconds, maxPeerRtt);
+
                     if (Time.realtimeSinceStartup - _lastRttLogTime >= 10f)
                     {
                         _lastRttLogTime = Time.realtimeSinceStartup;
-                        CoopLog.Info("NET", $"RTT={_rttMilliseconds:0}ms max={_maxRttMilliseconds:0}ms sent={CoopTransport.PacketsSent} recv={CoopTransport.PacketsReceived} drop={CoopTransport.DroppedPackets} fail={CoopTransport.SendFailures}");
+                        CoopLog.Info("NET", $"RTT={_rttMilliseconds:0}ms max={_maxRttMilliseconds:0}ms peers={_session.PeerList.Count} sent={CoopTransport.PacketsSent} recv={CoopTransport.PacketsReceived} drop={CoopTransport.DroppedPackets} fail={CoopTransport.SendFailures}");
                         _maxRttMilliseconds = 0f;
                     }
                 }
@@ -56,13 +72,24 @@ internal sealed class NetworkMetrics : ICoopModule
     {
         if (!_session.HasPartner) return;
         _helloTimer += Time.unscaledDeltaTime;
-        if (_helloTimer >= (_session.PeerReady ? 2f : 1f))
+        bool anyUnready = false;
+        for (int i = 0; i < _session.PeerList.Count; i++)
+        {
+            if (!_session.PeerList[i].PeerReady) { anyUnready = true; break; }
+        }
+
+        if (_helloTimer >= (anyUnready ? 1f : 2f))
         {
             _helloTimer = 0f;
-            if (_session.PeerReady)
-                _session.SendPeer(CoopMessage.Ping, false, w => w.Write(Time.realtimeSinceStartup));
-            else
-                _session.SendPeer(CoopMessage.Hello, true);
+            float now = Time.realtimeSinceStartup;
+            for (int i = 0; i < _session.PeerList.Count; i++)
+            {
+                var peer = _session.PeerList[i];
+                if (peer.PeerReady)
+                    _session.SendToPeer(peer, CoopMessage.Ping, false, w => w.Write(now));
+                else
+                    _session.SendToPeer(peer, CoopMessage.Hello, true);
+            }
         }
     }
 

@@ -14,7 +14,10 @@ internal static class CoopTransport
     internal const byte Version = 24;
     private const int Channel = 7;
     private const int MaxPacketSize = 2048;
+    private const int HeaderSize = 18;
     private static readonly byte[] ReceiveBuffer = new byte[MaxPacketSize];
+    private static readonly byte[] SendBuffer = new byte[MaxPacketSize];
+    private static bool _sendBufferBusy;
     private static IntPtr _networking;
 
     internal static long PacketsSent;
@@ -53,8 +56,66 @@ internal static class CoopTransport
 
     internal static bool Send(CSteamID peer, CSteamID lobby, CoopMessage type, uint sequence, bool reliable, Action<BinaryWriter> payload = null)
     {
-        if (peer == CSteamID.Nil || lobby == CSteamID.Nil) return false;
-        using var stream = new MemoryStream(128);
+        if (peer == CSteamID.Nil || lobby == CSteamID.Nil || Networking == IntPtr.Zero) return false;
+        byte[] buffer = AcquireSendBuffer(out bool ownsShared);
+        try
+        {
+            int totalLen = BuildPacket(buffer, lobby, type, sequence, payload);
+            if (totalLen <= 0) return false;
+            return SendBuiltPacket(buffer, peer, type, totalLen, reliable);
+        }
+        finally
+        {
+            if (ownsShared) _sendBufferBusy = false;
+        }
+    }
+
+    internal static bool SendBatch(System.Collections.Generic.IReadOnlyList<PeerState> peers, CSteamID lobby, CoopMessage type, bool reliable, Action<BinaryWriter> payload = null)
+    {
+        if (peers == null || peers.Count == 0 || lobby == CSteamID.Nil || Networking == IntPtr.Zero) return false;
+        byte[] buffer = AcquireSendBuffer(out bool ownsShared);
+        try
+        {
+            // Serialize payload ONCE so stateful WriteState() aspects mutate dirty flags only once for all peers.
+            int totalLen = BuildPacket(buffer, lobby, type, 0u, payload);
+            if (totalLen <= 0) return false;
+
+            bool anySent = false;
+            for (int i = 0; i < peers.Count; i++)
+            {
+                var peer = peers[i];
+                if (peer == null || peer.SteamId == CSteamID.Nil) continue;
+                uint seq = ++peer.SendSequence;
+                buffer[14] = (byte)seq;
+                buffer[15] = (byte)(seq >> 8);
+                buffer[16] = (byte)(seq >> 16);
+                buffer[17] = (byte)(seq >> 24);
+                if (SendBuiltPacket(buffer, peer.SteamId, type, totalLen, reliable))
+                    anySent = true;
+            }
+            return anySent;
+        }
+        finally
+        {
+            if (ownsShared) _sendBufferBusy = false;
+        }
+    }
+
+    private static byte[] AcquireSendBuffer(out bool ownsShared)
+    {
+        if (!_sendBufferBusy)
+        {
+            _sendBufferBusy = true;
+            ownsShared = true;
+            return SendBuffer;
+        }
+        ownsShared = false;
+        return new byte[MaxPacketSize];
+    }
+
+    private static int BuildPacket(byte[] buffer, CSteamID lobby, CoopMessage type, uint sequence, Action<BinaryWriter> payload)
+    {
+        using var stream = new MemoryStream(buffer, 0, MaxPacketSize, writable: true, publiclyVisible: true);
         using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
         {
             writer.Write(Magic);
@@ -62,28 +123,44 @@ internal static class CoopTransport
             writer.Write(lobby.m_SteamID);
             writer.Write((byte)type);
             writer.Write(sequence);
-            payload?.Invoke(writer);
+            try
+            {
+                payload?.Invoke(writer);
+            }
+            catch (NotSupportedException)
+            {
+                SendFailures++;
+                CoopLog.ThrottledError("NET", $"oversize_{type}", 3f, $"Packet {type} exceeded {MaxPacketSize} bytes - dropped!");
+                return -1;
+            }
         }
-        byte[] bytes = stream.ToArray();
-        if (bytes.Length > MaxPacketSize)
+        int totalLen = (int)stream.Position;
+        if (totalLen > MaxPacketSize)
         {
             SendFailures++;
-            CoopLog.ThrottledError("NET", $"oversize_{type}", 3f, $"Packet {type} too large ({bytes.Length} > {MaxPacketSize} bytes) - dropped!");
-            return false;
+            CoopLog.ThrottledError("NET", $"oversize_{type}", 3f, $"Packet {type} too large ({totalLen} > {MaxPacketSize} bytes) - dropped!");
+            return -1;
         }
+        return totalLen;
+    }
+
+    private static bool SendBuiltPacket(byte[] buffer, CSteamID peer, CoopMessage type, int totalLen, bool reliable)
+    {
+        if (Networking == IntPtr.Zero) return false;
         // 0 = unreliable, 2 = reliable in EP2PSend.
-        bool ok = SendNative(Networking, peer.m_SteamID, bytes, (uint)bytes.Length, reliable ? 2 : 0, Channel);
+        bool ok = SendNative(Networking, peer.m_SteamID, buffer, (uint)totalLen, reliable ? 2 : 0, Channel);
         if (ok) PacketsSent++;
         else
         {
             SendFailures++;
-            CoopLog.ThrottledWarn("NET", $"send_fail_{type}", 3f, $"SendP2PPacket failed for {type} ({bytes.Length}B, reliable={reliable})");
+            CoopLog.ThrottledWarn("NET", $"send_fail_{type}", 3f, $"SendP2PPacket failed for {type} ({totalLen}B, reliable={reliable})");
         }
         return ok;
     }
 
-    internal static bool TryRead(CSteamID expectedPeer, CSteamID lobby, out CoopMessage type, out uint sequence, out BinaryReader payload)
+    internal static bool TryRead(CoopSession session, out CSteamID senderId, out CoopMessage type, out uint sequence, out BinaryReader payload)
     {
+        senderId = CSteamID.Nil;
         type = default;
         sequence = 0;
         payload = null;
@@ -99,10 +176,11 @@ internal static class CoopTransport
             return false;
         }
         if (!ReadNative(Networking, ReceiveBuffer, (uint)ReceiveBuffer.Length, out uint read, out ulong sender, Channel)) return false;
-        if (sender != expectedPeer.m_SteamID || read != size || lobby == CSteamID.Nil)
+        var lobby = session.CurrentLobby;
+        if (read != size || lobby == CSteamID.Nil || !session.Peers.ContainsKey(sender))
         {
             DroppedPackets++;
-            CoopLog.ThrottledWarn("NET", "bad_sender", 3f, $"Dropped P2P packet: sender={sender} expected={expectedPeer.m_SteamID} read={read}/{size}");
+            CoopLog.ThrottledWarn("NET", "bad_sender", 3f, $"Dropped P2P packet: sender={sender} read={read}/{size} peers={session.Peers.Count}");
             return false;
         }
         var stream = new MemoryStream(ReceiveBuffer, 0, (int)read, false);
@@ -117,6 +195,7 @@ internal static class CoopTransport
             reader.Dispose();
             return false;
         }
+        senderId = new CSteamID(sender);
         type = (CoopMessage)reader.ReadByte();
         sequence = reader.ReadUInt32();
         payload = reader;

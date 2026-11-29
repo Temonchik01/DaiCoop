@@ -1,11 +1,13 @@
 using System;
 using System.IO;
+using System.Text;
 using DaiCoop.Assets;
 using DaiCoop.Core;
 using DaiCoop.Networking;
 using DaiCoop.Visuals;
 using Daisen.Player;
 using Daisen.Weapon;
+using Steamworks;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -14,39 +16,37 @@ namespace DaiCoop.Player;
 internal sealed class PlayerSyncModule : ICoopModule
 {
     private const float SendInterval = 0.033f; // 30 Hz
-    private const float PartnerDeathDelay = 2.5f;
+    private const float BleedTickInterval = 1.0f;
 
     private readonly CoopSession _session;
     private readonly LocalPlayerTracker _local;
     private readonly AssetManager _assets;
 
-    public RemotePlayerVisual RemoteVisual { get; private set; }
-    public int PartnerHealth { get; private set; } = -1;
-    public int PartnerMaxHealth { get; private set; } = 100;
-    public int PartnerCriticalHealth { get; private set; } = 30;
-    public int PartnerEssence { get; private set; } = -1;
-    public int PartnerMaxEssence { get; private set; } = 100;
-    public bool PartnerDead { get; private set; }
-    public bool PendingRemoteDeath { get; private set; }
-    public float PartnerDeathAt { get; private set; }
+    private RemotePlayerVisual _dummyVisual;
 
-    private Vector3 _remotePosition;
-    private Vector3 _remoteVelocity;
-    private float _remotePositionTime;
-    private bool _hasRemotePosition;
+    public RemotePlayerVisual RemoteVisual => _dummyVisual ?? _session.PrimaryPeer?.Visual;
+    public int PartnerHealth => _session.PrimaryPeer != null ? _session.PrimaryPeer.Health : -1;
+    public int PartnerMaxHealth => _session.PrimaryPeer != null ? _session.PrimaryPeer.MaxHealth : 100;
+    public int PartnerCriticalHealth => _session.PrimaryPeer != null ? _session.PrimaryPeer.CriticalHealth : 30;
+    public int PartnerEssence => _session.PrimaryPeer != null ? _session.PrimaryPeer.Essence : -1;
+    public int PartnerMaxEssence => _session.PrimaryPeer != null ? _session.PrimaryPeer.MaxEssence : 100;
+    public bool PartnerDead => _session.PrimaryPeer != null && _session.PrimaryPeer.Dead;
+
+    public bool PendingRemoteDeath { get; private set; }
+    public string DeadPartnerName { get; private set; } = "";
+    private float _nextBleedTickAt;
+    private int _bleedTicksApplied;
 
     private float _sendTimer;
     private float _healthSendTimer;
-    private uint _lastTransformSeq;
     private bool _deathSent;
     private bool _remoteDeathRequested;
     private string _lastSentWeapon = string.Empty;
-    private string _remoteWeapon = string.Empty;
     private bool _dummyMode;
     private Vector3 _dummyPos;
     private float _dummyYaw;
 
-    // Local & remote action transition trackers (state-change only, zero per-frame spam)
+    // Local action transition trackers
     private bool _localStateInit;
     private bool _prevLocalSit;
     private bool _prevLocalRun;
@@ -57,18 +57,9 @@ internal sealed class PlayerSyncModule : ICoopModule
     private bool _prevLocalDead;
     private string _prevLocalWeapon = string.Empty;
     private float _prevTimeScale = 1f;
-    private float _localActionPollTimer;
-
-    private bool _remoteStateInit;
-    private bool _prevRemoteSit;
-    private bool _prevRemoteRun;
-    private bool _prevRemoteGrounded = true;
-    private bool _prevRemoteAim;
-    private bool _prevRemoteFlashlight;
-    private int _prevRemoteHp = -1;
     private int _droppedTransformPackets;
 
-    public bool IsDummyActive => _dummyMode && !_session.HasPartner && RemoteVisual != null;
+    public bool IsDummyActive => _dummyMode && !_session.HasPartner && _dummyVisual != null;
     public int DroppedTransformPackets => _droppedTransformPackets;
 
     public PlayerSyncModule(CoopSession session, LocalPlayerTracker local, AssetManager assets)
@@ -78,8 +69,11 @@ internal sealed class PlayerSyncModule : ICoopModule
         _assets = assets;
     }
 
-    public (bool Valid, Vector3 Position, Vector3 Velocity, float Time, bool Dead) GetRemotePlayerSnapshot() =>
-        (_hasRemotePosition, _remotePosition, _remoteVelocity, _remotePositionTime, PartnerDead);
+    public RemotePlayerVisual GetVisualForPeer(CSteamID peerId)
+    {
+        if (peerId == CSteamID.Nil) return RemoteVisual;
+        return _session.GetPeer(peerId)?.Visual;
+    }
 
     public void RegisterPackets(PacketRouter router)
     {
@@ -89,41 +83,53 @@ internal sealed class PlayerSyncModule : ICoopModule
         router.Register(CoopMessage.PlayerWeapon, HandleWeapon);
     }
 
-    public void SpawnRemoteVisual(string characterId = AssetManager.DefaultCharacterId)
+    public void SpawnRemoteVisualForPeer(PeerState peer, string characterId = AssetManager.DefaultCharacterId)
     {
-        DestroyRemoteVisual();
-        if (_local.LocalPlayer == null) return;
-        var clone = _assets.InstantiateCharacter(characterId, _local.GetGroundedPosition(), _local.LocalPlayer.transform.eulerAngles.y);
+        if (peer == null || _local.LocalPlayer == null) return;
+        peer.DestroyVisual();
+        Vector3 spawnPos = peer.HasPosition ? peer.Position : _local.GetGroundedPosition();
+        var clone = _assets.InstantiateCharacter(characterId, spawnPos, _local.LocalPlayer.transform.eulerAngles.y);
         if (clone == null) return;
-        RemoteVisual = new RemotePlayerVisual(clone, _local.ResolveFlashlight(), _assets);
-        if (!string.IsNullOrEmpty(_remoteWeapon))
-            RemoteVisual.SetWeapon(_remoteWeapon);
+        peer.Visual = new RemotePlayerVisual(clone, _local.ResolveFlashlight(), _assets);
+        if (!string.IsNullOrEmpty(peer.Weapon))
+            peer.Visual.SetWeapon(peer.Weapon);
         _lastSentWeapon = string.Empty;
-        Plugin.Log.LogInfo($"[COOP] Заспавнено візуал '{characterId}' у сцені {SceneManager.GetActiveScene().name}.");
+        Plugin.Log.LogInfo($"[COOP] Заспавнено візуал '{characterId}' для {peer.Name} у сцені {SceneManager.GetActiveScene().name}.");
     }
 
-    public void DestroyRemoteVisual()
+    public void SpawnAllRemoteVisuals(string characterId = AssetManager.DefaultCharacterId)
+    {
+        if (_local.LocalPlayer == null) return;
+        for (int i = 0; i < _session.PeerList.Count; i++)
+            SpawnRemoteVisualForPeer(_session.PeerList[i], characterId);
+    }
+
+    public void DestroyAllRemoteVisuals()
     {
         _dummyMode = false;
-        RemoteVisual?.Destroy();
-        RemoteVisual = null;
+        _dummyVisual?.Destroy();
+        _dummyVisual = null;
+        for (int i = 0; i < _session.PeerList.Count; i++)
+            _session.PeerList[i].DestroyVisual();
     }
 
     public void TestSpawnDummy()
     {
         if (_local.LocalPlayer == null) return;
-        SpawnRemoteVisual();
-        if (RemoteVisual != null)
-        {
-            Vector3 frontPos = _local.GetGroundedPosition() + _local.LocalPlayer.transform.forward * 2.0f;
-            float yaw = _local.LocalPlayer.transform.eulerAngles.y + 180f;
-            _dummyPos = frontPos;
-            _dummyYaw = yaw;
-            _dummyMode = !_session.HasPartner;
-            RemoteVisual.Teleport(frontPos, yaw);
-            RemoteVisual.SetWeapon(GetLocalWeaponName());
-            Plugin.Log.LogInfo("[COOP] Тестового двійника заспавнено на підлозі перед вами (F4) - копіює вашу зброю, приціл і постріли.");
-        }
+        _dummyVisual?.Destroy();
+        _dummyVisual = null;
+        var clone = _assets.InstantiateCharacter(AssetManager.DefaultCharacterId, _local.GetGroundedPosition(), _local.LocalPlayer.transform.eulerAngles.y);
+        if (clone == null) return;
+        _dummyVisual = new RemotePlayerVisual(clone, _local.ResolveFlashlight(), _assets);
+
+        Vector3 frontPos = _local.GetGroundedPosition() + _local.LocalPlayer.transform.forward * 2.0f;
+        float yaw = _local.LocalPlayer.transform.eulerAngles.y + 180f;
+        _dummyPos = frontPos;
+        _dummyYaw = yaw;
+        _dummyMode = !_session.HasPartner;
+        _dummyVisual.Teleport(frontPos, yaw);
+        _dummyVisual.SetWeapon(GetLocalWeaponName());
+        Plugin.Log.LogInfo("[COOP] Тестового двійника заспавнено на підлозі перед вами (F4) - копіює вашу зброю, приціл і постріли.");
     }
 
     public void OnLocalPlayerDeath(PlayerHealth health)
@@ -133,7 +139,7 @@ internal sealed class PlayerSyncModule : ICoopModule
             || health == null || _local.LocalHealth == null || health.Pointer != _local.LocalHealth.Pointer) return;
         _deathSent = true;
         _session.SendPeer(CoopMessage.PlayerDeath, true, w => w.Write(_session.SessionScene));
-        CoopLog.Warn("PLAYER", $"Local player died in {_session.SessionScene}; notified partner");
+        CoopLog.Warn("PLAYER", $"Local player died in {_session.SessionScene}; notified {_session.PeerList.Count} peer(s)");
     }
 
     public void TrackLocalActions()
@@ -151,10 +157,6 @@ internal sealed class PlayerSyncModule : ICoopModule
             _localStateInit = false;
             return;
         }
-
-        _localActionPollTimer += Time.unscaledDeltaTime;
-        if (_localStateInit && _localActionPollTimer < 0.1f) return;
-        _localActionPollTimer = 0f;
 
         bool sit = p.IsSit;
         bool run = p.IsRunning;
@@ -227,9 +229,16 @@ internal sealed class PlayerSyncModule : ICoopModule
     public string FormatDiagnostics()
     {
         string localPos = _local.LocalPlayer != null ? _local.GetGroundedPosition().ToString("F1") : "null";
-        string localHp = _local.LocalHealth != null ? $"{_local.LocalHealth.CurrentHealth}{( _local.LocalHealth.IsDead ? " DEAD" : "")}" : "null";
-        string remotePos = _hasRemotePosition ? $"{_remotePosition:F1} (age={Time.realtimeSinceStartup - _remotePositionTime:0.00}s)" : "none";
-        return $"Local: pos={localPos} hp={localHp} weapon='{_prevLocalWeapon}' | Partner: pos={remotePos} hp={PartnerHealth} dead={PartnerDead} weapon='{_remoteWeapon}' droppedTransform={_droppedTransformPackets}";
+        string localHp = _local.LocalHealth != null ? $"{_local.LocalHealth.CurrentHealth}{(_local.LocalHealth.IsDead ? " DEAD" : "")}" : "null";
+        var sb = new StringBuilder(256);
+        sb.Append($"Local: pos={localPos} hp={localHp} weapon='{_prevLocalWeapon}' | Peers={_session.PeerList.Count} droppedTransform={_droppedTransformPackets}");
+        for (int i = 0; i < _session.PeerList.Count; i++)
+        {
+            var peer = _session.PeerList[i];
+            string rPos = peer.HasPosition ? $"{peer.Position:F1} (age={Time.realtimeSinceStartup - peer.PositionTime:0.00}s)" : "none";
+            sb.Append($" | [{peer.Name}: pos={rPos} hp={peer.Health}/{peer.MaxHealth} ess={peer.Essence}/{peer.MaxEssence} dead={peer.Dead} rtt={peer.RttMilliseconds:0}ms]");
+        }
+        return sb.ToString();
     }
 
     public void OnTick(float dt)
@@ -250,7 +259,7 @@ internal sealed class PlayerSyncModule : ICoopModule
             }
             SyncLocalWeaponIfChanged();
         }
-        if (PendingRemoteDeath) ApplyPartnerDeath();
+        if (PendingRemoteDeath) ApplyPartnerDeathBleed();
     }
 
     public void UpdateDummyMirror()
@@ -258,42 +267,52 @@ internal sealed class PlayerSyncModule : ICoopModule
         if (!IsDummyActive || _local.LocalPlayer == null) return;
         _local.GetViewAngles(out _, out float pitch);
         var p = _local.LocalPlayer;
-        RemoteVisual.SetWeapon(GetLocalWeaponName());
-        RemoteVisual.SetTargetState(
+        _dummyVisual.SetWeapon(GetLocalWeaponName());
+        _dummyVisual.SetTargetState(
             _dummyPos,
             _dummyYaw,
             pitch,
             p.IsSit,
             p.IsRunning,
             p.IsGrounded,
-            _local.IsFlashlightOn(RemoteVisual),
+            _local.IsFlashlightOn(_dummyVisual),
             IsLocalAiming());
     }
 
-    public void OnLateTick(float dt) => RemoteVisual?.UpdateInterpolation(dt);
-    public void OnSceneChanged(string oldScene, string newScene) { }
+    public void OnLateTick(float dt)
+    {
+        _dummyVisual?.UpdateInterpolation(dt);
+        for (int i = 0; i < _session.PeerList.Count; i++)
+            _session.PeerList[i].Visual?.UpdateInterpolation(dt);
+    }
+
+    public void OnSceneChanged(string oldScene, string newScene)
+    {
+        _lastSentWeapon = string.Empty;
+    }
 
     public void OnSessionReset()
     {
-        _hasRemotePosition = false;
-        _remoteVelocity = Vector3.zero;
-        _lastTransformSeq = 0;
         _healthSendTimer = 0f;
-        PartnerHealth = -1;
-        PartnerMaxHealth = 100;
-        PartnerCriticalHealth = 30;
-        PartnerEssence = -1;
-        PartnerMaxEssence = 100;
-        PartnerDead = false;
         _deathSent = false;
         _remoteDeathRequested = false;
         PendingRemoteDeath = false;
-        PartnerDeathAt = 0f;
+        DeadPartnerName = "";
+        _nextBleedTickAt = 0f;
+        _bleedTicksApplied = 0;
         _lastSentWeapon = string.Empty;
-        _remoteWeapon = string.Empty;
-        _remoteStateInit = false;
-        _prevRemoteHp = -1;
         _droppedTransformPackets = 0;
+    }
+
+    public void ResendWeaponTo(PeerState peer)
+    {
+        if (peer == null || _local.LocalPlayer == null) return;
+        string current = GetLocalWeaponName();
+        _session.SendToPeer(peer, CoopMessage.PlayerWeapon, true, w =>
+        {
+            w.Write(SceneManager.GetActiveScene().name);
+            w.Write(current);
+        });
     }
 
     private string GetLocalWeaponName()
@@ -373,12 +392,15 @@ internal sealed class PlayerSyncModule : ICoopModule
         });
     }
 
-    private void HandleTransform(uint sequence, BinaryReader reader)
+    private void HandleTransform(CSteamID sender, uint sequence, BinaryReader reader)
     {
-        if (sequence <= _lastTransformSeq)
+        var peer = _session.GetPeer(sender);
+        if (peer == null) return;
+
+        if (sequence <= peer.LastTransformSeq)
         {
             _droppedTransformPackets++;
-            CoopLog.ThrottledWarn("NET", "drop_player_transform", 5f, $"Dropped out-of-order PlayerTransform seq={sequence} <= {_lastTransformSeq}");
+            CoopLog.ThrottledWarn("NET", $"drop_tx_{sender.m_SteamID}", 5f, $"Dropped out-of-order PlayerTransform from {peer.Name} seq={sequence} <= {peer.LastTransformSeq}");
             return;
         }
         string pktScene = reader.ReadString();
@@ -386,10 +408,10 @@ internal sealed class PlayerSyncModule : ICoopModule
         if (pktScene != activeScene || reader.BaseStream.Length - reader.BaseStream.Position < 24)
         {
             if (pktScene != activeScene)
-                CoopLog.ThrottledWarn("SCENE", "partner_scene_mismatch", 3f, $"Partner is in scene '{pktScene}' while local is in '{activeScene}'");
+                CoopLog.ThrottledWarn("SCENE", $"scene_mismatch_{sender.m_SteamID}", 3f, $"{peer.Name} is in scene '{pktScene}' while local is in '{activeScene}'");
             return;
         }
-        _lastTransformSeq = sequence;
+        peer.LastTransformSeq = sequence;
         var pos = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         float yaw = reader.ReadSingle();
         float pitch = reader.ReadSingle();
@@ -400,106 +422,145 @@ internal sealed class PlayerSyncModule : ICoopModule
         bool isAiming = reader.BaseStream.Position < reader.BaseStream.Length && reader.ReadBoolean();
 
         float now = Time.realtimeSinceStartup;
-        if (_hasRemotePosition && now > _remotePositionTime + 0.001f)
+        if (peer.HasPosition && now > peer.PositionTime + 0.001f)
         {
-            float jumpDist = Vector3.Distance(pos, _remotePosition);
+            float jumpDist = Vector3.Distance(pos, peer.Position);
             if (jumpDist > 4f)
-                CoopLog.ThrottledWarn("PARTNER", "partner_snap", 2f, $"Partner position jump {jumpDist:F1}m ({_remotePosition:F1} -> {pos:F1})");
-            _remoteVelocity = Vector3.ClampMagnitude((pos - _remotePosition) / (now - _remotePositionTime), 12f);
+                CoopLog.ThrottledWarn("PARTNER", $"snap_{sender.m_SteamID}", 2f, $"{peer.Name} position jump {jumpDist:F1}m ({peer.Position:F1} -> {pos:F1})");
+            peer.Velocity = Vector3.ClampMagnitude((pos - peer.Position) / (now - peer.PositionTime), 12f);
         }
-        _remotePosition = pos;
-        _remotePositionTime = now;
-        _hasRemotePosition = true;
-        RemoteVisual?.SetTargetState(pos, yaw, pitch, sit, run, grounded, flashlightOn, isAiming);
+        peer.Position = pos;
+        peer.PositionTime = now;
+        peer.HasPosition = true;
 
-        if (!_remoteStateInit)
+        if (peer.Visual == null && _local.LocalPlayer != null)
+            SpawnRemoteVisualForPeer(peer);
+        peer.Visual?.SetTargetState(pos, yaw, pitch, sit, run, grounded, flashlightOn, isAiming);
+
+        if (!peer.StateInit)
         {
-            _remoteStateInit = true;
-            _prevRemoteSit = sit;
-            _prevRemoteRun = run;
-            _prevRemoteGrounded = grounded;
-            _prevRemoteAim = isAiming;
-            _prevRemoteFlashlight = flashlightOn;
-            CoopLog.Info("PARTNER", $"Partner synced at {pos:F1}");
+            peer.StateInit = true;
+            peer.PrevSit = sit;
+            peer.PrevRun = run;
+            peer.PrevGrounded = grounded;
+            peer.PrevAim = isAiming;
+            peer.PrevFlashlight = flashlightOn;
+            CoopLog.Info("PARTNER", $"{peer.Name} synced at {pos:F1}");
         }
         else
         {
-            if (sit != _prevRemoteSit) { CoopLog.Info("PARTNER", sit ? "Partner crouch" : "Partner stand"); _prevRemoteSit = sit; }
-            if (run != _prevRemoteRun) { CoopLog.ThrottledInfo("PARTNER", "remote_run", 1.5f, run ? "Partner sprint start" : "Partner sprint stop"); _prevRemoteRun = run; }
-            if (grounded != _prevRemoteGrounded) { CoopLog.ThrottledInfo("PARTNER", "remote_air", 0.5f, grounded ? "Partner landed" : "Partner jumped/airborne"); _prevRemoteGrounded = grounded; }
-            if (isAiming != _prevRemoteAim) { CoopLog.ThrottledInfo("PARTNER", "remote_aim", 0.5f, isAiming ? "Partner ADS start" : "Partner ADS stop"); _prevRemoteAim = isAiming; }
-            if (flashlightOn != _prevRemoteFlashlight) { CoopLog.Info("PARTNER", flashlightOn ? "Partner flashlight ON" : "Partner flashlight OFF"); _prevRemoteFlashlight = flashlightOn; }
+            if (sit != peer.PrevSit) { CoopLog.Info("PARTNER", $"{peer.Name} {(sit ? "crouch" : "stand")}"); peer.PrevSit = sit; }
+            if (run != peer.PrevRun) { CoopLog.ThrottledInfo("PARTNER", $"run_{sender.m_SteamID}", 1.5f, $"{peer.Name} {(run ? "sprint start" : "sprint stop")}"); peer.PrevRun = run; }
+            if (grounded != peer.PrevGrounded) { CoopLog.ThrottledInfo("PARTNER", $"air_{sender.m_SteamID}", 0.5f, $"{peer.Name} {(grounded ? "landed" : "jumped/airborne")}"); peer.PrevGrounded = grounded; }
+            if (isAiming != peer.PrevAim) { CoopLog.ThrottledInfo("PARTNER", $"aim_{sender.m_SteamID}", 0.5f, $"{peer.Name} {(isAiming ? "ADS start" : "ADS stop")}"); peer.PrevAim = isAiming; }
+            if (flashlightOn != peer.PrevFlashlight) { CoopLog.Info("PARTNER", $"{peer.Name} flashlight {(flashlightOn ? "ON" : "OFF")}"); peer.PrevFlashlight = flashlightOn; }
         }
     }
 
-    private void HandleWeapon(uint sequence, BinaryReader reader)
+    private void HandleWeapon(CSteamID sender, uint sequence, BinaryReader reader)
     {
-        if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        var peer = _session.GetPeer(sender);
+        if (peer == null || reader.ReadString() != SceneManager.GetActiveScene().name) return;
         string weaponName = reader.ReadString();
         string normalized = AssetManager.NormalizeAssetName(weaponName);
-        if (!string.Equals(_remoteWeapon, normalized, StringComparison.OrdinalIgnoreCase))
-            CoopLog.Info("PARTNER", $"Partner switched weapon: '{(string.IsNullOrEmpty(_remoteWeapon) ? "none" : _remoteWeapon)}' -> '{(string.IsNullOrEmpty(normalized) ? "none" : normalized)}'");
-        _remoteWeapon = normalized;
-        RemoteVisual?.SetWeapon(_remoteWeapon);
+        if (!string.Equals(peer.Weapon, normalized, StringComparison.OrdinalIgnoreCase))
+            CoopLog.Info("PARTNER", $"{peer.Name} switched weapon: '{(string.IsNullOrEmpty(peer.Weapon) ? "none" : peer.Weapon)}' -> '{(string.IsNullOrEmpty(normalized) ? "none" : normalized)}'");
+        peer.Weapon = normalized;
+        peer.Visual?.SetWeapon(peer.Weapon);
     }
 
-    private void HandleState(uint sequence, BinaryReader reader)
+    private void HandleState(CSteamID sender, uint sequence, BinaryReader reader)
     {
-        if (reader.ReadString() != SceneManager.GetActiveScene().name) return;
+        var peer = _session.GetPeer(sender);
+        if (peer == null || reader.ReadString() != SceneManager.GetActiveScene().name) return;
         int hp = reader.ReadInt32();
         bool dead = reader.ReadBoolean();
-        if (hp != _prevRemoteHp)
+        if (hp != peer.PrevHp)
         {
-            int delta = _prevRemoteHp >= 0 ? hp - _prevRemoteHp : 0;
+            int delta = peer.PrevHp >= 0 ? hp - peer.PrevHp : 0;
             string sign = delta > 0 ? $"+{delta}" : delta.ToString();
-            CoopLog.Info("PARTNER", $"Partner HP: {_prevRemoteHp} -> {hp} ({sign})");
-            _prevRemoteHp = hp;
+            CoopLog.Info("PARTNER", $"{peer.Name} HP: {peer.PrevHp} -> {hp} ({sign})");
+            peer.PrevHp = hp;
         }
-        PartnerHealth = hp;
-        PartnerDead = dead;
+        peer.Health = hp;
+        peer.Dead = dead;
         if (reader.BaseStream.Length - reader.BaseStream.Position >= 16)
         {
-            PartnerMaxHealth = Math.Max(1, reader.ReadInt32());
-            PartnerCriticalHealth = Math.Max(0, reader.ReadInt32());
-            PartnerEssence = reader.ReadInt32();
-            PartnerMaxEssence = Math.Max(1, reader.ReadInt32());
+            peer.MaxHealth = Math.Max(1, reader.ReadInt32());
+            peer.CriticalHealth = Math.Max(0, reader.ReadInt32());
+            peer.Essence = reader.ReadInt32();
+            peer.MaxEssence = Math.Max(1, reader.ReadInt32());
         }
-        if (PartnerDead) QueuePartnerDeath();
+        if (dead) QueuePartnerDeath(peer.Name);
     }
 
-    private void HandleDeath(uint sequence, BinaryReader reader)
+    private void HandleDeath(CSteamID sender, uint sequence, BinaryReader reader)
     {
+        var peer = _session.GetPeer(sender);
         if (reader.ReadString() == _session.SessionScene && _session.SessionScene != null)
-            QueuePartnerDeath();
+        {
+            if (peer != null) peer.Dead = true;
+            QueuePartnerDeath(peer?.Name ?? "Напарник");
+        }
     }
 
-    private void QueuePartnerDeath()
+    private void QueuePartnerDeath(string deadName)
     {
         if (PendingRemoteDeath || _remoteDeathRequested || _deathSent || _session.SessionScene == null) return;
         PendingRemoteDeath = true;
-        PartnerDeathAt = Time.realtimeSinceStartup + PartnerDeathDelay;
-        PartnerDead = true;
-        Plugin.Log.LogInfo($"[COOP DEATH] Partner died; local death in {PartnerDeathDelay:0.0}s");
+        DeadPartnerName = string.IsNullOrWhiteSpace(deadName) ? "НАПАРНИК" : deadName;
+        _nextBleedTickAt = Time.realtimeSinceStartup + 0.5f;
+        _bleedTicksApplied = 0;
+        CoopLog.Warn("PLAYER", $"{DeadPartnerName} died; starting dramatic bleed damage on local player");
     }
 
-    private void ApplyPartnerDeath()
+    private void ApplyPartnerDeathBleed()
     {
-        if (Time.realtimeSinceStartup < PartnerDeathAt || _remoteDeathRequested || !_session.LocalSceneLoaded
+        if (_remoteDeathRequested || !_session.LocalSceneLoaded
             || _session.SessionScene == null || _session.CurrentSceneName != _session.SessionScene
-            || _local.LocalHealth == null || _local.LocalHealth.IsDead) return;
-        _remoteDeathRequested = true;
-        PendingRemoteDeath = false;
-        PartnerDead = true;
+            || _local.LocalHealth == null) return;
+
+        if (_local.LocalHealth.IsDead)
+        {
+            _remoteDeathRequested = true;
+            PendingRemoteDeath = false;
+            return;
+        }
+
+        float now = Time.realtimeSinceStartup;
+        if (now < _nextBleedTickAt) return;
+        _nextBleedTickAt = now + BleedTickInterval;
+        _bleedTicksApplied++;
+
         try
         {
-            var helper = _local.LocalPlayer != null ? _local.LocalPlayer.GetComponentInChildren<PlayerInstanceHelper>() : null;
-            if (helper != null) helper.KillPlayer();
-            else _local.LocalHealth.DamageBypassLastShoot(Math.Max(1, _local.LocalHealth.CurrentHealth + 1));
+            int maxHp = Math.Max(100, _local.LocalHealth.maximumHealth);
+            int curHp = _local.LocalHealth.CurrentHealth;
+            int tickDmg = Math.Max(25, (int)Math.Ceiling(maxHp * 0.25f));
+
+            // Dramatic hits while alive; final tick or failsafe tick bypasses LastShoot so death is guaranteed
+            if (curHp > tickDmg && _bleedTicksApplied < 6)
+            {
+                _local.LocalHealth.Damage(tickDmg, null);
+            }
+            else
+            {
+                _local.LocalHealth.DamageBypassLastShoot(Math.Max(tickDmg, curHp + 10));
+                if (_local.LocalHealth.IsDead || _bleedTicksApplied >= 8)
+                {
+                    if (!_local.LocalHealth.IsDead)
+                    {
+                        var helper = _local.LocalPlayer != null ? _local.LocalPlayer.GetComponentInChildren<PlayerInstanceHelper>() : null;
+                        if (helper != null) helper.KillPlayer();
+                    }
+                    _remoteDeathRequested = true;
+                    PendingRemoteDeath = false;
+                }
+            }
         }
         catch (Exception ex)
         {
-            _remoteDeathRequested = false;
-            Plugin.Log.LogError($"[COOP DEATH] Could not kill local player: {ex}");
+            Plugin.Log.LogError($"[COOP DEATH] Could not apply bleed tick: {ex}");
         }
     }
 }
