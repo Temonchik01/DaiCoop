@@ -22,7 +22,8 @@ internal enum EntityEventKind : byte
     Raycast = 3,
     MeleePlayerDamage = 4,
     AiState = 5,
-    Death = 6
+    Death = 6,
+    Hit = 7
 }
 
 // Single universal synchronization registry for ALL networked objects:
@@ -54,6 +55,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
     private string _boundScene;
     private float _snapshotTimer;
     private bool _replaying;
+    private ulong _hitSource;
     private float _reliableTimer;
     private float _candidateTimer;
     private float _targetTimer;
@@ -226,7 +228,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         router.Register(CoopMessage.EntityDespawn, (_, _, r) => HandleDespawn(r));
         router.Register(CoopMessage.EntityAuthority, (sender, _, r) => HandleAuthority(sender, r));
         router.Register(CoopMessage.EntitySnapshot, (sender, seq, r) => HandleSnapshot(sender, seq, r));
-        router.Register(CoopMessage.EntityEvent, (_, seq, r) => HandleEntityEvent(seq, r));
+        router.Register(CoopMessage.EntityEvent, (sender, seq, r) => HandleEntityEvent(sender, seq, r));
     }
 
     public void OnTick(float dt)
@@ -764,28 +766,75 @@ internal sealed class NetworkEntityRegistry : ICoopModule
 
     // --- Universal Combat & Damage Forwarding ---
 
-    public void OnGuestActualEnemyHit(Health health, int damage, GameObject damagedBy, Vector3 hitPoint, Vector3 hitNormal, bool hasHitData)
+    // The local player hit a copy owned by another peer: the owner applies the damage, and Daisen presents
+    // the hit here right away (blood, hit marker, this player's own essence) with death left to the owner.
+    public bool ForwardLocalHit(Health health, int damage, GameObject damagedBy, Vector3 hitPoint, Vector3 hitNormal, bool hasHitData)
     {
-        var localPlayer = _getLocalPlayer();
-        if (_session.IsHost || !_session.PeerReady || localPlayer == null || health == null || damage <= 0 || damage > 10000) return;
+        if (!_session.PeerReady || health == null || damage <= 0 || damage > 10000 || !IsLocalPlayer(damagedBy)) return false;
         var entity = FindEntityForTransform(health.transform);
-        var healthAspect = entity?.GetAspect<HealthSyncAspect>();
-        if (entity == null || healthAspect == null || entity.Dead || healthAspect.DamageUnblocked)
+        if (entity == null)
         {
-            if (entity == null)
-                CoopLog.ThrottledWarn("COMBAT", "guest_hit_unbound", 2f, $"Guest hit unbound enemy '{health.gameObject.name}' dmg={damage} (not synced to host)");
-            return;
+            if (!_session.IsHost)
+                CoopLog.ThrottledWarn("COMBAT", "guest_hit_unbound", 2f, $"Hit unbound enemy '{health.gameObject.name}' dmg={damage} (not synced)");
+            return false;
         }
-        if (damagedBy == null || (damagedBy.transform != localPlayer.transform && !damagedBy.transform.IsChildOf(localPlayer.transform))) return;
+        var healthAspect = entity.GetAspect<HealthSyncAspect>();
+        if (healthAspect == null || entity.Dead || entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID)) return false;
 
-        CoopLog.ThrottledInfo("COMBAT", $"guest_hit_{entity.NetId}", 0.4f, $"Guest hit #{entity.NetId} ({entity.Kind}) dmg={damage}");
-        _session.SendToHost(CoopMessage.EntityEvent, true, w =>
+        var owner = entity.IsHostOwned ? _session.HostSteamId : new CSteamID(entity.OwnerSteamId);
+        CoopLog.ThrottledInfo("COMBAT", $"guest_hit_{entity.NetId}", 0.4f, $"Hit #{entity.NetId} ({entity.Kind}) dmg={damage} -> owner");
+        _session.SendToPeer(owner, CoopMessage.EntityEvent, true, w =>
         {
             w.Write(_session.CurrentSceneName); w.Write((byte)EntityEventKind.GuestHit);
             w.Write(entity.NetId); w.Write(damage); w.Write(hasHitData);
             w.Write(hitPoint.x); w.Write(hitPoint.y); w.Write(hitPoint.z);
             w.Write(hitNormal.x); w.Write(hitNormal.y); w.Write(hitNormal.z);
         });
+        healthAspect.BeginLocalHit();
+        return true;
+    }
+
+    public void EndForwardedHit(Health health) =>
+        FindEntityForTransform(health.transform)?.GetAspect<HealthSyncAspect>()?.EndLocalHit();
+
+    // Every hit the owner applies is shown to the other peers, whoever dealt it.
+    public void OnHealthDamaged(Health health, int damage, GameObject damagedBy, Vector3 hitPoint, Vector3 hitNormal, bool hasHitData)
+    {
+        var entity = FindAuthoritativeEntity(health);
+        if (entity == null || damage <= 0) return;
+        ulong source = _hitSource != 0 ? _hitSource : IsLocalPlayer(damagedBy) ? _session.MySteamId.m_SteamID : 0UL;
+        _session.SendPeer(CoopMessage.EntityEvent, false, w =>
+        {
+            w.Write(_session.CurrentSceneName); w.Write((byte)EntityEventKind.Hit);
+            w.Write(entity.NetId); w.Write(damage); w.Write(hasHitData);
+            w.Write(hitPoint.x); w.Write(hitPoint.y); w.Write(hitPoint.z);
+            w.Write(hitNormal.x); w.Write(hitNormal.y); w.Write(hitNormal.z);
+            w.Write(source);
+        });
+    }
+
+    private bool IsLocalPlayer(GameObject go)
+    {
+        var localPlayer = _getLocalPlayer();
+        return go != null && localPlayer != null
+            && (go.transform == localPlayer.transform || go.transform.IsChildOf(localPlayer.transform));
+    }
+
+    // Damage needs an attacker on this peer: the local player, else the other player's proxy or visual, so Daisen
+    // credits the right player (essence only drops for the local player's own hits).
+    private GameObject AttackerFor(ulong steamId)
+    {
+        if (steamId == 0) return null;
+        if (steamId == _session.MySteamId.m_SteamID)
+        {
+            var localPlayer = _getLocalPlayer();
+            return localPlayer != null ? localPlayer.gameObject : null;
+        }
+        var id = new CSteamID(steamId);
+        var peer = _session.GetPeer(id);
+        if (peer != null && peer.TargetProxy != null) return peer.TargetProxy;
+        var visual = _getRemoteVisualRoot(id);
+        return visual != null ? visual.gameObject : null;
     }
 
     public void OnProjectilePrepared(ProjectileShoot shooter, GameObject projectileObj, ObjectPool pool)
@@ -957,7 +1006,7 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (anySent) { combat.MeleeLastHitAt = now; combat.MeleeLastAppliedGeneration = combat.MeleeSwingGeneration; }
     }
 
-    private void HandleEntityEvent(uint sequence, BinaryReader reader)
+    private void HandleEntityEvent(CSteamID sender, uint sequence, BinaryReader reader)
     {
         string scene = reader.ReadString();
         var kind = (EntityEventKind)reader.ReadByte();
@@ -971,17 +1020,30 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         switch (kind)
         {
             case EntityEventKind.GuestHit:
-                if (!_session.IsHost) return;
+                if (!entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID)) return;
                 int dmg = reader.ReadInt32();
                 bool hasHit = reader.ReadBoolean();
                 var hitPt = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                 var hitNorm = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                 var health = entity.GetAspect<HealthSyncAspect>()?.Health;
                 if (health == null || dmg <= 0 || dmg > 10000 || health.CurrentHealth <= 0) return;
-                var src = _getLocalPlayer()?.gameObject;
-                CoopLog.ThrottledInfo("COMBAT", $"host_apply_hit_{netId}", 0.4f, $"Host applied GuestHit on #{netId} ({entity.Kind}) dmg={dmg} hpBefore={health.CurrentHealth}");
+                var src = AttackerFor(sender.m_SteamID);
+                CoopLog.ThrottledInfo("COMBAT", $"host_apply_hit_{netId}", 0.4f, $"Applied hit from {sender.m_SteamID} on #{netId} ({entity.Kind}) dmg={dmg} hpBefore={health.CurrentHealth}");
+                _hitSource = sender.m_SteamID;
                 if (hasHit) health.Damage(dmg, src, hitPt, hitNorm);
                 else health.Damage(dmg, src);
+                _hitSource = 0;
+                break;
+
+            case EntityEventKind.Hit:
+                int hDmg = reader.ReadInt32();
+                bool hHasData = reader.ReadBoolean();
+                var hPt = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                var hNorm = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                ulong hSource = reader.ReadUInt64();
+                // The shooter already presented this hit when it was dealt.
+                if (hSource == _session.MySteamId.m_SteamID || entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID)) return;
+                entity.GetAspect<HealthSyncAspect>()?.PlayRemoteHit(entity, hDmg, AttackerFor(hSource), hPt, hNorm, hHasData);
                 break;
 
             case EntityEventKind.ProjectileSpawn:

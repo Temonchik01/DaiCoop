@@ -2,7 +2,7 @@
 
 Co-op multiplayer mod for **Daisen** built on **BepInEx 6 (Unity IL2CPP, .NET 8)** using **Steamworks P2P** networking (`steam_api64.dll`).
 
-Current mod version: `0.18.0` (protocol version `27`).
+Current mod version: `0.18.0` (protocol version `28`).
 
 ## Architecture & Repository Structure
 

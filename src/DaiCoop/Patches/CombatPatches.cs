@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.Reflection;
 using DaiCoop.Core;
@@ -13,17 +12,26 @@ namespace DaiCoop.Patches;
 [HarmonyPatch(typeof(Health), nameof(Health.ApplyDamage))]
 public static class CoopEnemyActualHitPatch
 {
+    private const int WasAlive = 1;
+    private const int Forwarded = 2;
+
     public static void Prefix(Health __instance, int value, GameObject damagedBy,
-        Vector3 hitPoint, Vector3 hitNormal, bool hasHitData, out bool __state)
+        Vector3 hitPoint, Vector3 hitNormal, bool hasHitData, out int __state)
     {
-        __state = __instance.IsAlive;
-        try { CoopManager.Instance?.Entities.OnGuestActualEnemyHit(__instance, value, damagedBy, hitPoint, hitNormal, hasHitData); }
-        catch (Exception ex) { Plugin.Log.LogWarning($"[COOP HIT] Capture: {ex.Message}"); }
+        __state = __instance.IsAlive ? WasAlive : 0;
+        var entities = CoopManager.Instance?.Entities;
+        if (entities != null && entities.ForwardLocalHit(__instance, value, damagedBy, hitPoint, hitNormal, hasHitData))
+            __state |= Forwarded;
     }
 
-    public static void Postfix(Health __instance, bool __state)
+    public static void Postfix(Health __instance, int value, GameObject damagedBy,
+        Vector3 hitPoint, Vector3 hitNormal, bool hasHitData, bool __result, int __state)
     {
-        if (__state && !__instance.IsAlive) CoopManager.Instance?.Entities.OnHealthDied(__instance);
+        var entities = CoopManager.Instance?.Entities;
+        if (entities == null) return;
+        if ((__state & Forwarded) != 0) entities.EndForwardedHit(__instance);
+        if (__result) entities.OnHealthDamaged(__instance, value, damagedBy, hitPoint, hitNormal, hasHitData);
+        if ((__state & WasAlive) != 0 && !__instance.IsAlive) entities.OnHealthDied(__instance);
     }
 }
 
