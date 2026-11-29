@@ -13,7 +13,7 @@ internal sealed class CoopSession
     public const string HostKey = "daicoop_host";
     public const string SceneKey = "daicoop_scene";
     public const string HostNameKey = "daicoop_host_name";
-    public const string LobbyFilterKey = "daicoop_v24";
+    public const string LobbyFilterKey = "daicoop_v28";
     public const string LobbyFilterVal = "active";
     public const int DefaultMaxPlayers = 4;
 

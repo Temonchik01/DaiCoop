@@ -129,8 +129,12 @@ internal sealed class AiStateSyncAspect : ISyncAspect
 
         _args[0] = state;
         _unlockState.Invoke(_machine, _args);
-        _changeState.Invoke(_machine, _args);
-        _lockState.Invoke(_machine, _args);
+        try { _changeState.Invoke(_machine, _args); }
+        finally
+        {
+            _args[0] = state;
+            _lockState.Invoke(_machine, _args);
+        }
         _current = id;
         _enteredAt = Time.time;
     }

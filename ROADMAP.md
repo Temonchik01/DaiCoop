@@ -22,17 +22,17 @@ This document outlines the development roadmap for **DaiCoop**, the co-op multip
 
 Focus: lock in a rock-solid release on top of protocol `v28` and eliminate remaining core combat and wave desyncs.
 
-- [ ] **Protocol v28 Release Hardening**
+- [x] **Protocol v28 Release Hardening**
   - Update `CoopSession.LobbyFilterKey` to match `CoopTransport.Version` (`daicoop_v28`) so incompatible builds cannot join each other's lobbies.
   - Reset `TransformSyncAspect` sample buffer and clock offset (`_count`, `_hasClockOffset`) whenever entity ownership changes (`LastSnapshotSender`).
   - Wrap `HealthSyncAspect.PlayRemoteHit`, `GuestHit` damage application, and `AiStateSyncAspect.ApplyRemote` in `try/finally` guards so exceptions cannot leave entities stuck in blocked/unlocked states.
-- [ ] **Fix Sandbox Enemy Double-Registration**
+- [x] **Fix Sandbox Enemy Double-Registration**
   - Prevent `SceneEnemyScanner.CollectFreeSceneEnemies` from re-registering enemies already tracked by `SandboxSpawnModule`.
-- [ ] **Time Scale, Pause & Hit-Stop Isolation**
+- [x] **Time Scale, Pause & Hit-Stop Isolation**
   - Patch `PauseManager` and `TimeManager.SlowDownTime` in active co-op sessions so local pause or hit-stop does not freeze or drift network simulation and timers.
-- [ ] **Bloodstorm Wave Determinism & Early Binding**
+- [x] **Bloodstorm Wave Determinism & Early Binding**
   - Pause guest enemy AI as soon as enemies spawn (rather than waiting for `_isSpawning` / `_pendingSpawns` to finish) and clean up unbound phantom enemies so waves can never softlock.
-- [ ] **Verify & Close Resolved Issues**
+- [x] **Verify & Close Resolved Issues**
   - Re-test and close #6 (pickup despawn across all spawnable pickup types) and #16 (Office weapon visibility).
 
 ---
@@ -67,6 +67,10 @@ Focus: resolve all remaining Sandbox synchronization issues (#9, #3, #4).
 - [ ] **`ToolPanel` Permissions & World Settings Sync (#4)**
   - Restrict `ToolPanelManager` access for guests to prevent local-only world desyncs.
   - Broadcast host world-level actions (`TimeScaleModule`, `AIToggleModule`, `BlockAIMovementModule`, `KillEnemiesModule`, `KillSpawnedObjectsModule`, `RebuildNavMeshModule`) to all peers.
+- [ ] **Player Respawn Instead of Scene Restart**
+  - Sandbox has no `CheckpointSystem`: on death `CombatPlayer`'s `DeathScreen` opens, and "Try Again" (`ChangeSceneGameOverUI.LoadScene` + `DeathTransition` -> `LoadSceneUI.LoadSceneByString("SceneLoader")`) reloads the whole scene, wiping spawned props and desyncing the lobby. In a co-op Sandbox session, intercept "Try Again" and respawn only the dead player in place.
+  - Revive locally the way `CheckpointSystem.RevivePlayer` does (`PlayerHealth.ResetDeathState`, `PlayerController.RemoveBlocker` / `FullEnable`, re-enable `CharacterController`, `Slide`, `PlayerJump`, `FPSCamera`, `PauseManager.UnblockPause`), restore health, re-equip the weapon disabled by `PlayerHealth.OnDie`, hide the `DeathScreen`, and move the player to the Sandbox spawn pose recorded on scene load.
+  - Broadcast the respawn so peers revive the remote player visual at the new position (today they only see the `dead` flag in `PlayerState`).
 
 ---
 
@@ -86,7 +90,7 @@ Focus: deliver community-requested features (#17, #7, #8).
 
 ---
 
-## Milestone 5: `v1.0.0` - Full Mechanics Parity & Resilience
+## Milestone 5: `v0.24.0` - Full Mechanics Parity & Resilience
 
 Focus: cover remaining combat edge cases and long-session reliability.
 

@@ -29,6 +29,12 @@ internal sealed class CombatSyncAspect : ISyncAspect
 
     public bool HasAnyShooters => ProjectileShooters.Count > 0 || RaycastShooters.Count > 0 || (AreaShooters != null && AreaShooters.Length > 0);
 
+    public void ReturnHeldProjectiles()
+    {
+        for (int i = 0; i < ProjectileShooters.Count; i++)
+            if (ProjectileShooters[i] != null) ProjectileShooters[i].ReturnAllProjectiles();
+    }
+
     private static List<ProjectileShoot> CollectProjectileShooters(GameObject enemy)
     {
         var list = new List<ProjectileShoot>();

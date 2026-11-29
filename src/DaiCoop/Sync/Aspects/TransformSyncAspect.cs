@@ -44,6 +44,13 @@ internal sealed class TransformSyncAspect : ISyncAspect
 
     public void OnDetached(NetworkEntity entity) { }
 
+    // A new owner's snapshots carry its own clock, so the old samples and offset no longer line up.
+    public void ResetInterpolation()
+    {
+        _count = 0;
+        _hasClockOffset = false;
+    }
+
     public bool HasDirtyState(NetworkEntity entity, bool forceFull)
     {
         if (entity.Root == null) return false;
