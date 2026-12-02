@@ -14,6 +14,7 @@ internal enum CoopMessage : byte
     PlayerWeapon = 14,
     PlayerOverheat = 15,
     PlayerInspect = 16,
+    PlayerRespawn = 17,
 
     // Scene & Modes
     ScenePrepare = 20,
@@ -39,5 +40,11 @@ internal enum CoopMessage : byte
     EntityDespawn = 53,
     EntitySnapshot = 54,
     EntityEvent = 55,
-    EntityAuthority = 56
+    EntityAuthority = 56,
+
+    // Sandbox Builder & ToolPanel
+    BlockSpawn = 60,
+    BlockUpdate = 61,
+    BlockDelete = 62,
+    ToolPanelAction = 63
 }

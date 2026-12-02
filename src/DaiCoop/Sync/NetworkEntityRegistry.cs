@@ -23,7 +23,8 @@ internal enum EntityEventKind : byte
     MeleePlayerDamage = 4,
     AiState = 5,
     Death = 6,
-    Hit = 7
+    Hit = 7,
+    PhysicsFreeze = 8
 }
 
 // Single universal synchronization registry for ALL networked objects:
@@ -151,11 +152,14 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         if (entity.LocalGuestId >= 0) _guestLocalToNetId.Remove(entity.LocalGuestId);
     }
 
-    public void SetEntityAuthority(int netId, bool hostOwned, bool broadcast)
+    public void SetEntityAuthority(int netId, bool hostOwned, bool broadcast) =>
+        SetEntityAuthority(netId, hostOwned, hostOwned ? 0UL : _session.MySteamId.m_SteamID, broadcast);
+
+    public void SetEntityAuthority(int netId, bool hostOwned, ulong ownerSteamId, bool broadcast)
     {
         if (!_entities.TryGetValue(netId, out var entity)) return;
-        ulong ownerId = hostOwned ? 0UL : _session.MySteamId.m_SteamID;
-        entity.SetAuthority(hostOwned, ownerId, _session.IsHost, _session.MySteamId.m_SteamID);
+        ulong effectiveOwner = hostOwned ? 0UL : ownerSteamId;
+        entity.SetAuthority(hostOwned, effectiveOwner, _session.IsHost, _session.MySteamId.m_SteamID);
         if (broadcast && _session.PeerReady)
         {
             string scene = _getActiveSyncScene() ?? _session.CurrentSceneName;
@@ -164,6 +168,35 @@ internal sealed class NetworkEntityRegistry : ICoopModule
                 w.Write(scene);
                 w.Write(netId);
                 w.Write(hostOwned);
+                w.Write(effectiveOwner);
+            });
+        }
+    }
+
+    public void ReleaseEntitiesOwnedBy(ulong steamId)
+    {
+        if (steamId == 0) return;
+        foreach (var entity in _entities.Values)
+        {
+            if (!entity.IsHostOwned && entity.OwnerSteamId == steamId)
+                entity.SetAuthority(hostOwned: true, 0UL, _session.IsHost, _session.MySteamId.m_SteamID);
+        }
+    }
+
+    public void SetEntityFrozen(int netId, bool frozen, bool broadcast)
+    {
+        if (!_entities.TryGetValue(netId, out var entity)) return;
+        bool localAuth = entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
+        entity.GetAspect<RigidbodySyncAspect>()?.SetFrozen(frozen, localAuth);
+        if (broadcast && _session.PeerReady)
+        {
+            string scene = _getActiveSyncScene() ?? _session.CurrentSceneName;
+            _session.SendPeer(CoopMessage.EntityEvent, true, w =>
+            {
+                w.Write(scene);
+                w.Write((byte)EntityEventKind.PhysicsFreeze);
+                w.Write(netId);
+                w.Write(frozen);
             });
         }
     }
@@ -599,9 +632,13 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         string scene = reader.ReadString();
         int netId = reader.ReadInt32();
         bool hostOwned = reader.ReadBoolean();
+        ulong ownerSteamId = reader.ReadUInt64();
         if (scene != _session.CurrentSceneName) return;
         if (_entities.TryGetValue(netId, out var entity))
-            entity.SetAuthority(hostOwned, hostOwned ? 0UL : sender.m_SteamID, _session.IsHost, _session.MySteamId.m_SteamID);
+        {
+            ulong effectiveOwner = hostOwned ? 0UL : (ownerSteamId != 0 ? ownerSteamId : sender.m_SteamID);
+            entity.SetAuthority(hostOwned, effectiveOwner, _session.IsHost, _session.MySteamId.m_SteamID);
+        }
     }
 
     private void SendAuthoritativeSnapshots(string scene)
@@ -649,10 +686,23 @@ internal sealed class NetworkEntityRegistry : ICoopModule
         bool reliable = forceFull || hasNewDeath;
         int wave = _getActiveWave();
         float sentAt = Time.realtimeSinceStartup;
-        for (int offset = 0; offset < _dirtyBuf.Count; offset += 12)
+        int offset = 0;
+        while (offset < _dirtyBuf.Count)
         {
             int start = offset;
-            int count = Math.Min(12, _dirtyBuf.Count - start);
+            int batchBytes = 64;
+            int count = 0;
+            while (offset < _dirtyBuf.Count && count < 12)
+            {
+                var (ent, mask) = _dirtyBuf[offset];
+                bool multiBody = (mask & (byte)SyncAspectMask.Physics) != 0
+                    && (ent.GetAspect<RigidbodySyncAspect>()?.HasChildBodies ?? false);
+                int est = multiBody ? 760 : 120;
+                if (count > 0 && batchBytes + est > 1800) break;
+                batchBytes += est;
+                count++;
+                offset++;
+            }
             _session.SendPeer(CoopMessage.EntitySnapshot, reliable, w =>
             {
                 w.Write(scene); w.Write(wave); w.Write((byte)count); w.Write(sentAt);
@@ -738,9 +788,9 @@ internal sealed class NetworkEntityRegistry : ICoopModule
             }
             if ((mask & SyncAspectMask.Physics) != 0)
             {
-                if (remoteApply)
-                    entity.GetAspect<RigidbodySyncAspect>()?.ReadState(entity, reader);
-                else { for (int k = 0; k < 3; k++) reader.ReadSingle(); }
+                var physAspect = remoteApply ? entity.GetAspect<RigidbodySyncAspect>() : null;
+                if (physAspect != null) physAspect.ReadState(entity, reader);
+                else RigidbodySyncAspect.SkipState(reader);
             }
             if ((mask & SyncAspectMask.Health) != 0)
             {
@@ -1170,6 +1220,12 @@ internal sealed class NetworkEntityRegistry : ICoopModule
             case EntityEventKind.Death:
                 if (entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID)) return;
                 entity.GetAspect<HealthSyncAspect>()?.ApplyRemoteDeath(entity);
+                break;
+
+            case EntityEventKind.PhysicsFreeze:
+                bool frozen = reader.ReadBoolean();
+                bool localAuth = entity.IsLocalAuthoritative(_session.IsHost, _session.MySteamId.m_SteamID);
+                entity.GetAspect<RigidbodySyncAspect>()?.SetFrozen(frozen, localAuth);
                 break;
         }
     }

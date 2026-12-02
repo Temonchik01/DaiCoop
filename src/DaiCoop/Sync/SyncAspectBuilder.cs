@@ -33,9 +33,13 @@ internal static class SyncAspectBuilder
 
         if (!hasAI)
         {
-            var rb = root.GetComponent<Rigidbody>() ?? root.GetComponentInChildren<Rigidbody>();
-            if (rb != null)
-                entity.AddAspect(new RigidbodySyncAspect(rb), isLocalAuthoritative);
+            var bodies = root.GetComponentsInChildren<Rigidbody>(true);
+            if (bodies != null && bodies.Length > 0)
+            {
+                var arr = new Rigidbody[bodies.Length];
+                for (int i = 0; i < bodies.Length; i++) arr[i] = bodies[i];
+                entity.AddAspect(new RigidbodySyncAspect(arr, root.transform), isLocalAuthoritative);
+            }
         }
 
         // 3. Health (any enemy or destructible with Health)

@@ -33,6 +33,9 @@ public sealed class CoopManager : MonoBehaviour
     internal HubSyncModule Hub { get; private set; }
     internal SandboxSpawnModule SandboxSpawn { get; private set; }
     internal MoveToolSyncModule MoveToolSync { get; private set; }
+    internal BuilderSyncModule BuilderSync { get; private set; }
+    internal ToolPanelSyncModule ToolPanelSync { get; private set; }
+    internal SandboxRespawnModule SandboxRespawn { get; private set; }
 
     private readonly List<ICoopModule> _modules = new();
     private PacketRouter _router;
@@ -83,13 +86,17 @@ public sealed class CoopManager : MonoBehaviour
             w => Waves.ApplyHostStartWave(w),
             BloodstormWaveModule.ReadLocalStartWave);
         Hub = new HubSyncModule(Session, Entities);
-        SandboxSpawn = new SandboxSpawnModule(Session, Entities, Assets);
+        SandboxSpawn = new SandboxSpawnModule(Session, LocalPlayer, Entities, Assets);
         MoveToolSync = new MoveToolSyncModule(Session, LocalPlayer, Entities);
+        BuilderSync = new BuilderSyncModule(Session, LocalPlayer, Assets);
+        ToolPanelSync = new ToolPanelSyncModule(Session, LocalPlayer, BuilderSync);
+        SandboxRespawn = new SandboxRespawnModule(Session, LocalPlayer, PlayerSync);
 
         _modules.AddRange(new ICoopModule[]
         {
             _metrics, PlayerSync, WeaponSync, Entities, SceneSync,
-            Training, Waves, Events, Hub, SandboxSpawn, MoveToolSync
+            Training, Waves, Events, Hub, SandboxSpawn, MoveToolSync,
+            BuilderSync, ToolPanelSync, SandboxRespawn
         });
 
         foreach (var m in _modules) m.RegisterPackets(_router);
@@ -107,6 +114,7 @@ public sealed class CoopManager : MonoBehaviour
     {
         LocalPlayer.Register(player);
         Assets.PreloadKnownCharacters();
+        SandboxRespawn?.CaptureSpawnPoseIfNeeded();
         if (Session.HasPartner)
             PlayerSync.SpawnAllRemoteVisuals();
     }
@@ -150,6 +158,7 @@ public sealed class CoopManager : MonoBehaviour
 
             HandleHotkeys();
             PlayerSync.TrackLocalActions();
+            SandboxRespawn.CaptureSpawnPoseIfNeeded();
             _hud.Tick(PlayerSync.PendingRemoteDeath, PlayerSync.DeadPartnerName, PlayerSync.PartnerHealth, PlayerSync.PartnerDead);
             PlayerSync.UpdateDummyMirror();
             if (PlayerSync.IsDummyActive) WeaponSync.PollLocalOverheat();
@@ -288,6 +297,7 @@ public sealed class CoopManager : MonoBehaviour
     private void OnPeerLeft(PeerState peer, string reason)
     {
         if (peer == null) return;
+        Entities.ReleaseEntitiesOwnedBy(peer.SteamId.m_SteamID);
         CoopTransport.Close(peer.SteamId);
         peer.DestroyVisual();
         peer.DestroyTargetProxy();
@@ -362,6 +372,9 @@ public sealed class CoopManager : MonoBehaviour
                         {
                             SceneSync.SendHostCurrentScene(peer);
                             Hub.OnPeerConnected();
+                            SandboxSpawn.OnPeerConnected(peer);
+                            BuilderSync.OnPeerConnected(peer);
+                            ToolPanelSync.SendWorldStateToPeer(peer);
                         }
                     }
                     continue;

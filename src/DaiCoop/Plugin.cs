@@ -2,6 +2,7 @@ using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
 using DaiCoop.Core;
+using DaiCoop.Networking;
 using DaiCoop.Visuals;
 using HarmonyLib;
 using Il2CppInterop.Runtime.Injection;
@@ -19,7 +20,7 @@ public class Plugin : BasePlugin
     {
         Log = base.Log;
         CoopLog.Initialize(Log);
-        CoopLog.Info("SESSION", $"DaiCoop v{Version} завантажено (proto v28). Хоткеї: F1 Створити | F2 Знайти | F3 Вийти | F4 Тест | F5 Буфер | F9 Дамп стану | F10 HUD");
+        CoopLog.Info("SESSION", $"DaiCoop v{Version} завантажено (proto v{CoopTransport.Version}). Хоткеї: F1 Створити | F2 Знайти | F3 Вийти | F4 Тест | F5 Буфер | F9 Дамп стану | F10 HUD");
         if (CoopLog.PreviousSessionCrashed)
             CoopLog.Warn("CRASH", "Попередня сесія завершилась аварійно! Лог попереднього запуску збережено у BepInEx/DaiCoop_session.prev.log");
         if (!string.IsNullOrEmpty(CoopLog.SessionLogPath))
