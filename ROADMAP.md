@@ -37,22 +37,7 @@ Focus: lock in a rock-solid release on top of protocol `v28` and eliminate remai
 
 ---
 
-## Milestone 2: `v0.21.0` - Full Training Spheres Co-op Integration
-
-Focus: make all Training Sphere levels (`Tutorial`, `Ignis`, `Lumen`, `Arx`, `TheBulk`) fully playable and synchronized in co-op.
-
-- [ ] **Shared Server Charging & Objective Progress**
-  - Synchronize server charging progress, active/paused state, and completion across all players in the lobby.
-- [ ] **All-Players-Present Elevators & Transition Gates**
-  - Require all players to be inside the elevator / exit zone before the elevator departs or transition buttons and triggers (`TrainingLevelCompleteTrigger`, `TrainingSphereEndSequenceTrigger`) activate, with a clear HUD indicator showing waiting players.
-- [ ] **Shared Enemies & Level Interactions**
-  - Fully synchronize enemies, scripted encounter spawns, doors, buttons, and triggers across all Training Sphere levels without duplicate or unbound AI.
-- [ ] **Host-Authoritative Completion, Cutscenes & Checkpoints**
-  - Synchronize `TrainingSphereEndScreen`, `HonamiDirector` completion sequences, the `TheBulk` redirect roll, and co-op death / checkpoint respawn rules.
-
----
-
-## Milestone 3: `v0.22.0` - Full Sandbox Co-op
+## Milestone 2: `v0.21.0` - Full Sandbox Co-op
 
 Focus: resolve all remaining Sandbox synchronization issues (#9, #3, #4).
 
@@ -71,6 +56,21 @@ Focus: resolve all remaining Sandbox synchronization issues (#9, #3, #4).
   - Sandbox has no `CheckpointSystem`: on death `CombatPlayer`'s `DeathScreen` opens, and "Try Again" (`ChangeSceneGameOverUI.LoadScene` + `DeathTransition` -> `LoadSceneUI.LoadSceneByString("SceneLoader")`) reloads the whole scene, wiping spawned props and desyncing the lobby. In a co-op Sandbox session, intercept "Try Again" and respawn only the dead player in place.
   - Revive locally the way `CheckpointSystem.RevivePlayer` does (`PlayerHealth.ResetDeathState`, `PlayerController.RemoveBlocker` / `FullEnable`, re-enable `CharacterController`, `Slide`, `PlayerJump`, `FPSCamera`, `PauseManager.UnblockPause`), restore health, re-equip the weapon disabled by `PlayerHealth.OnDie`, hide the `DeathScreen`, and move the player to the Sandbox spawn pose recorded on scene load.
   - Broadcast the respawn so peers revive the remote player visual at the new position (today they only see the `dead` flag in `PlayerState`).
+
+---
+
+## Milestone 3: `v0.22.0` - Full Training Spheres Co-op Integration
+
+Focus: make all Training Sphere levels (`Tutorial`, `Ignis`, `Lumen`, `Arx`, `TheBulk`) fully playable and synchronized in co-op.
+
+- [ ] **Shared Server Charging & Objective Progress**
+  - Synchronize server charging progress, active/paused state, and completion across all players in the lobby.
+- [ ] **All-Players-Present Elevators & Transition Gates**
+  - Require all players to be inside the elevator / exit zone before the elevator departs or transition buttons and triggers (`TrainingLevelCompleteTrigger`, `TrainingSphereEndSequenceTrigger`) activate, with a clear HUD indicator showing waiting players.
+- [ ] **Shared Enemies & Level Interactions**
+  - Fully synchronize enemies, scripted encounter spawns, doors, buttons, and triggers across all Training Sphere levels without duplicate or unbound AI.
+- [ ] **Host-Authoritative Completion, Cutscenes & Checkpoints**
+  - Synchronize `TrainingSphereEndScreen`, `HonamiDirector` completion sequences, the `TheBulk` redirect roll, and co-op death / checkpoint respawn rules.
 
 ---
 
